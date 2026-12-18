@@ -32,6 +32,13 @@ typedef ptrdiff_t GLintptr;
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #define GL_DEPTH_WRITEMASK 0x0B72
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
+#define GL_FRAMEBUFFER 0x8D40
+#define GL_RENDERBUFFER 0x8D41
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#define GL_DEPTH_COMPONENT24 0x81A6
+#define GL_RGB8 0x8051
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
 #endif
 
 typedef void (APIENTRY *PFN_glGenVertexArrays)(GLsizei, GLuint*);
@@ -65,6 +72,15 @@ typedef void (APIENTRY *PFN_glUniformMatrix4fv)(GLint, GLsizei, GLboolean, const
 typedef void (APIENTRY *PFN_glDrawArraysInstanced)(GLenum, GLint, GLsizei, GLsizei);
 typedef void (APIENTRY *PFN_glUseProgram)(GLuint);
 typedef void (APIENTRY *PFN_glDeleteProgram)(GLuint);
+typedef void (APIENTRY *PFN_glGenFramebuffers)(GLsizei, GLuint*);
+typedef void (APIENTRY *PFN_glBindFramebuffer)(GLenum, GLuint);
+typedef void (APIENTRY *PFN_glDeleteFramebuffers)(GLsizei, const GLuint*);
+typedef void (APIENTRY *PFN_glGenRenderbuffers)(GLsizei, GLuint*);
+typedef void (APIENTRY *PFN_glBindRenderbuffer)(GLenum, GLuint);
+typedef void (APIENTRY *PFN_glDeleteRenderbuffers)(GLsizei, const GLuint*);
+typedef void (APIENTRY *PFN_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+typedef void (APIENTRY *PFN_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+typedef GLenum (APIENTRY *PFN_glCheckFramebufferStatus)(GLenum);
 
 extern PFN_glGenVertexArrays glGenVertexArrays;
 extern PFN_glBindVertexArray glBindVertexArray;
@@ -97,6 +113,15 @@ extern PFN_glUniformMatrix4fv glUniformMatrix4fv;
 extern PFN_glDrawArraysInstanced glDrawArraysInstanced;
 extern PFN_glUseProgram glUseProgram;
 extern PFN_glDeleteProgram glDeleteProgram;
+extern PFN_glGenFramebuffers glGenFramebuffers;
+extern PFN_glBindFramebuffer glBindFramebuffer;
+extern PFN_glDeleteFramebuffers glDeleteFramebuffers;
+extern PFN_glGenRenderbuffers glGenRenderbuffers;
+extern PFN_glBindRenderbuffer glBindRenderbuffer;
+extern PFN_glDeleteRenderbuffers glDeleteRenderbuffers;
+extern PFN_glRenderbufferStorage glRenderbufferStorage;
+extern PFN_glFramebufferRenderbuffer glFramebufferRenderbuffer;
+extern PFN_glCheckFramebufferStatus glCheckFramebufferStatus;
 
 // Loads all function pointers. Returns false and sets err on failure.
 bool loadGLFunctions(std::string& err);

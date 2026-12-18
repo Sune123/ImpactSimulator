@@ -1,6 +1,7 @@
 // Impact Simulator: Win32 + WGL window, main loop, App state helpers, headless/screenshot modes.
 #define NOMINMAX
 #include <windows.h>
+#include <io.h>
 #include <GL/gl.h>
 #include <shellapi.h>
 #include <cstdio>
@@ -39,6 +40,119 @@ static bool g_running = true;
 static bool g_shotMode = false;
 
 // ---------------------------------------------------------------------------
+// Movie export: pipe raw RGB frames to ffmpeg (H.264 MP4)
+// ---------------------------------------------------------------------------
+struct MoviePipe {
+    HANDLE hStdin = nullptr;
+    HANDLE hProc = nullptr;
+    bool open(const std::string& ffmpegPath, const std::string& outPath, int w, int h, int fps, bool compact, int kbps) {
+        char sizeOpt[64];
+        snprintf(sizeOpt, sizeof(sizeOpt), "%dx%d", w, h);
+        std::string cmd = "\"" + ffmpegPath + "\" -hide_banner -loglevel error -nostdin -f rawvideo -pix_fmt rgb24 -s " + sizeOpt +
+                          " -r " + std::to_string(fps) + " -i pipe:0 -an -c:v libx264 ";
+        if (compact) {
+            char b[160];
+            snprintf(b, sizeof(b), "-preset slow -b:v %dk -maxrate %dk -bufsize %dk ", kbps, kbps, kbps * 2);
+            cmd += b;
+        } else {
+            cmd += "-preset medium -crf 18 ";
+        }
+        cmd += "-pix_fmt yuv420p -movflags +faststart -y \"" + outPath + "\"";
+        SECURITY_ATTRIBUTES sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE hRead = nullptr, hWrite = nullptr;
+        if (!CreatePipe(&hRead, &hWrite, &sa, 1 << 20)) return false;
+        SetHandleInformation(hWrite, HANDLE_FLAG_INHERIT, 0);
+        HANDLE hNul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+        STARTUPINFOA si;
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = hRead;
+        si.hStdOutput = hNul;
+        si.hStdError = hNul;
+        PROCESS_INFORMATION pi;
+        memset(&pi, 0, sizeof(pi));
+        std::vector<char> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(0);
+        BOOL ok = CreateProcessA(ffmpegPath.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        CloseHandle(hRead);
+        if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+        if (!ok) { CloseHandle(hWrite); return false; }
+        CloseHandle(pi.hThread);
+        hStdin = hWrite;
+        hProc = pi.hProcess;
+        return true;
+    }
+    bool write(const unsigned char* data, size_t bytes) {
+        if (!hStdin) return false;
+        size_t done = 0;
+        while (done < bytes) {
+            DWORD chunk = (DWORD)std::min<size_t>(bytes - done, 1 << 20);
+            DWORD wr = 0;
+            if (!WriteFile(hStdin, data + done, chunk, &wr, nullptr) || wr == 0) return false;
+            done += wr;
+        }
+        return true;
+    }
+    int close() {
+        int code = -1;
+        if (hStdin) { CloseHandle(hStdin); hStdin = nullptr; }
+        if (hProc) {
+            WaitForSingleObject(hProc, 600000);
+            DWORD c = 1;
+            GetExitCodeProcess(hProc, &c);
+            code = (int)c;
+            CloseHandle(hProc);
+            hProc = nullptr;
+        }
+        return code;
+    }
+};
+
+static std::string findFfmpeg() {
+    const char* env = getenv("FFMPEG");
+    if (env && env[0] && _access(env, 0) == 0) return env;
+    char exe[MAX_PATH] = "";
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string dir(exe);
+    size_t slash = dir.find_last_of("\\/");
+    if (slash != std::string::npos) dir.resize(slash);
+    const char* rel[] = {"\\..\\tools\\ffmpeg\\bin\\ffmpeg.exe", "\\tools\\ffmpeg\\bin\\ffmpeg.exe",
+                         "\\ffmpeg.exe", "\\tools\\ffmpeg\\bin\\ffmpeg.exe"};
+    for (int i = 0; i < 4; ++i) {
+        std::string p = dir + rel[i];
+        if (_access(p.c_str(), 0) == 0) return p;
+    }
+    char found[MAX_PATH] = "";
+    if (SearchPathA(nullptr, "ffmpeg.exe", nullptr, MAX_PATH, found, nullptr)) return found;
+    return "";
+}
+
+// Area-average downscale of top-origin RGB24 frames.
+static void downscaleRGB(const unsigned char* src, int sw, int sh, unsigned char* dst, int dw, int dh) {
+    for (int y = 0; y < dh; ++y) {
+        int y0 = (int)((long long)y * sh / dh), y1 = (int)((long long)(y + 1) * sh / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int x0 = (int)((long long)x * sw / dw), x1 = (int)((long long)(x + 1) * sw / dw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned int r = 0, g = 0, b = 0, n = 0;
+            for (int yy = y0; yy < y1; ++yy) {
+                const unsigned char* row = src + ((size_t)yy * sw + x0) * 3;
+                for (int xx = x0; xx < x1; ++xx) {
+                    r += row[0]; g += row[1]; b += row[2]; row += 3; ++n;
+                }
+            }
+            unsigned char* o = dst + ((size_t)y * dw + x) * 3;
+            o[0] = (unsigned char)(r / n); o[1] = (unsigned char)(g / n); o[2] = (unsigned char)(b / n);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // App helpers
 // ---------------------------------------------------------------------------
 void appSetStatus(App& app, bool error, const char* fmt, ...) {
@@ -60,17 +174,61 @@ void appResetCamera(App& app) {
     c.fovDeg = 45.0f;
 }
 
+// World-space bounding box used for the cut range and plane outline.
+static void cutBox(const App& app, float c[3], float h[3]) {
+    if (app.init.globalMode) {
+        float R = app.init.planetRadius;
+        c[0] = c[1] = c[2] = 0.0f;
+        h[0] = h[1] = h[2] = 1.15f * R;
+    } else {
+        c[0] = app.init.domainCenter[0]; c[1] = app.init.domainCenter[1]; c[2] = app.init.domainCenter[2];
+        h[0] = 0.5f * app.init.blockW; h[1] = 0.5f * app.init.blockW; h[2] = 0.5f * app.init.blockD;
+    }
+}
+
+static void cutNormal(float yawDeg, float tiltDeg, float n[3]) {
+    const float D2R = 3.14159265f / 180.0f;
+    float yaw = yawDeg * D2R, tilt = tiltDeg * D2R;
+    n[0] = std::cos(tilt) * std::cos(yaw);
+    n[1] = std::cos(tilt) * std::sin(yaw);
+    n[2] = std::sin(tilt);
+}
+
+float appCutRangeKm(const App& app) {
+    float c[3], h[3], n[3];
+    cutBox(app, c, h);
+    cutNormal(app.cutYawDeg, app.cutTiltDeg, n);
+    float ext = std::fabs(n[0]) * h[0] + std::fabs(n[1]) * h[1] + std::fabs(n[2]) * h[2];
+    return ext / 1000.0f;
+}
+
 void appUpdateRenderSettings(App& app) {
     RenderSettings& rs = app.rs;
     rs.cutEnabled = (app.viewMode == 1) ? 1 : 0;
-    float nx = (app.cutAxis == 0) ? 1.0f : 0.0f;
-    float ny = (app.cutAxis == 1) ? 1.0f : 0.0f;
-    float nz = (app.cutAxis == 2) ? 1.0f : 0.0f;
-    if (app.cutInvert) { nx = -nx; ny = -ny; nz = -nz; }
-    rs.cutNormalX = nx; rs.cutNormalY = ny; rs.cutNormalZ = nz;
-    float c[3] = {app.init.domainCenter[0], app.init.domainCenter[1], app.init.domainCenter[2]};
-    float dc = nx * c[0] + ny * c[1] + nz * c[2];
-    rs.cutD = dc + (app.cutInvert ? -1.0f : 1.0f) * app.cutOffsetKm * 1000.0f;
+    rs.cutPlaneOn = app.cutPlaneOn ? 1 : 0;
+    float c[3], h[3], n[3];
+    cutBox(app, c, h);
+    cutNormal(app.cutYawDeg, app.cutTiltDeg, n);
+    if (app.cutInvert) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+    rs.cutNormalX = n[0]; rs.cutNormalY = n[1]; rs.cutNormalZ = n[2];
+    float dc = n[0] * c[0] + n[1] * c[1] + n[2] * c[2];
+    rs.cutD = dc + app.cutOffsetKm * 1000.0f;
+
+    // Plane rectangle: closest point on the plane to the box centre, in-plane axes U/V.
+    float up[3] = {0.0f, 0.0f, 1.0f};
+    if (std::fabs(n[2]) > 0.9f) { up[0] = 0.0f; up[1] = 1.0f; up[2] = 0.0f; }
+    float u[3] = {n[1] * up[2] - n[2] * up[1], n[2] * up[0] - n[0] * up[2], n[0] * up[1] - n[1] * up[0]};
+    float ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (ul > 1e-12f) { u[0] /= ul; u[1] /= ul; u[2] /= ul; }
+    float v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
+    float shift = rs.cutD - (n[0] * c[0] + n[1] * c[1] + n[2] * c[2]);
+    for (int k = 0; k < 3; ++k) {
+        rs.planeC[k] = c[k] + n[k] * shift;
+        rs.planeU[k] = u[k];
+        rs.planeV[k] = v[k];
+    }
+    rs.planeHalfU = std::fabs(u[0]) * h[0] + std::fabs(u[1]) * h[1] + std::fabs(u[2]) * h[2];
+    rs.planeHalfV = std::fabs(v[0]) * h[0] + std::fabs(v[1]) * h[1] + std::fabs(v[2]) * h[2];
 }
 
 bool appBuild(App& app) {
@@ -109,8 +267,11 @@ void appApplyPreset(App& app, int idx, bool rebuild) {
     if (count >= 30000 && count <= 800000) app.params.particleCount = count;
     app.colorMode = 0;
     app.viewMode = 0;
-    app.cutAxis = 0;
+    app.cutYawDeg = 0.0f;
+    app.cutTiltDeg = 0.0f;
     app.cutInvert = false;
+    app.cutPlaneOn = true;
+    app.autoOrbit = false;
     app.radiusScale = 1.0f;
     if (rebuild) appBuild(app);
 }
@@ -328,6 +489,9 @@ static int runShot(HINSTANCE hInst, const std::vector<std::string>& args, bool w
     const char* outFile = args.size() > 5 ? args[5].c_str() : "shot.ppm";
     int count = args.size() > 6 ? atoi(args[6].c_str()) : 200000;
     int viewMode = args.size() > 7 ? atoi(args[7].c_str()) : 0;
+    float cutYaw = args.size() > 8 ? (float)atof(args[8].c_str()) : 0.0f;
+    float cutTilt = args.size() > 9 ? (float)atof(args[9].c_str()) : 0.0f;
+    float cutOffKm = args.size() > 10 ? (float)atof(args[10].c_str()) : 0.0f;
     g_shotMode = true;
     std::string err;
     if (!createGLWindow(hInst, 1440, 900, err)) {
@@ -345,7 +509,10 @@ static int runShot(HINSTANCE hInst, const std::vector<std::string>& args, bool w
     app.params.particleCount = count;
     app.colorMode = colorMode;
     app.viewMode = viewMode;
+    app.cutYawDeg = cutYaw;
+    app.cutTiltDeg = cutTilt;
     if (appBuild(app)) {
+        app.cutOffsetKm = cutOffKm;
         if (steps > 0) {
             int chunk = 5;
             for (int done = 0; done < steps; done += chunk) {
@@ -411,6 +578,139 @@ static int runShot(HINSTANCE hInst, const std::vector<std::string>& args, bool w
 }
 
 // ---------------------------------------------------------------------------
+// Movie export mode:
+// --movie <scenario> <steps> <colorMode> <outPrefix> [count] [viewMode] [fps] [frameEvery] [cutYaw] [cutTilt] [cutOffsetKm]
+// Writes <outPrefix>_full.mp4 (1920x1080, CRF 18) and <outPrefix>_small.mp4
+// (640x360, bitrate sized for ~9.5 MB total) plus <outPrefix>_movie.txt.
+// Every simulation step is one frame when frameEvery = 1.
+// ---------------------------------------------------------------------------
+static long long fileSizeOf(const std::string& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fad)) return -1;
+    LARGE_INTEGER li;
+    li.HighPart = fad.nFileSizeHigh; li.LowPart = fad.nFileSizeLow;
+    return (long long)li.QuadPart;
+}
+
+static int runMovie(HINSTANCE hInst, const std::vector<std::string>& args) {
+    int scenario = args.size() > 2 ? atoi(args[2].c_str()) : 0;
+    int steps = args.size() > 3 ? atoi(args[3].c_str()) : 300;
+    int colorMode = args.size() > 4 ? atoi(args[4].c_str()) : 0;
+    std::string prefix = args.size() > 5 ? args[5] : "movie";
+    int count = args.size() > 6 ? atoi(args[6].c_str()) : 200000;
+    int viewMode = args.size() > 7 ? atoi(args[7].c_str()) : 0;
+    int fps = args.size() > 8 ? atoi(args[8].c_str()) : 30;
+    int frameEvery = args.size() > 9 ? atoi(args[9].c_str()) : 1;
+    float cutYaw = args.size() > 10 ? (float)atof(args[10].c_str()) : 0.0f;
+    float cutTilt = args.size() > 11 ? (float)atof(args[11].c_str()) : 0.0f;
+    float cutOffKm = args.size() > 12 ? (float)atof(args[12].c_str()) : 0.0f;
+    if (scenario < 0 || scenario >= SCEN_COUNT) scenario = 0;
+    if (steps < 0) steps = 0;
+    if (fps < 1) fps = 1;
+    if (frameEvery < 1) frameEvery = 1;
+    const int FW = 1920, FH = 1080, SW = 640, SH = 360;
+    std::string fullPath = prefix + "_full.mp4";
+    std::string smallPath = prefix + "_small.mp4";
+    std::string reportPath = prefix + "_movie.txt";
+    {
+        size_t sl = prefix.find_last_of("\\/");
+        if (sl != std::string::npos && sl > 0) CreateDirectoryA(prefix.substr(0, sl).c_str(), nullptr);
+    }
+    std::string report;
+    auto addLine = [&](const char* fmt, ...) {
+        char buf[1024];
+        va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        report += buf; report += "\r\n";
+    };
+    std::string ffmpeg = findFfmpeg();
+    if (ffmpeg.empty()) {
+        addLine("ERROR: ffmpeg.exe not found. Put it in tools\\ffmpeg\\bin or set the FFMPEG environment variable.");
+        FILE* f = fopen(reportPath.c_str(), "wb");
+        if (f) { fwrite(report.c_str(), 1, report.size(), f); fclose(f); }
+        return 2;
+    }
+    long long frames = (long long)((steps + frameEvery - 1) / frameEvery) + 1;
+    double duration = (double)frames / (double)fps;
+    double targetBytes = 9.5 * 1024.0 * 1024.0; // small file target
+    int kbps = (int)(targetBytes * 8.0 / 1000.0 / (duration > 0.01 ? duration : 0.01));
+    if (kbps < 100) kbps = 100;
+    if (kbps > 5000) kbps = 5000;
+
+    g_shotMode = true;
+    std::string err;
+    if (!createGLWindow(hInst, 640, 360, err)) {
+        addLine("ERROR: %s", err.c_str()); return 1;
+    }
+    if (!rendererInit(err)) {
+        addLine("ERROR: %s", err.c_str()); return 1;
+    }
+    App app;
+    appInit(app);
+    loadPresetIntoParams(scenario, app.params);
+    app.params.particleCount = count;
+    app.colorMode = colorMode;
+    app.viewMode = viewMode;
+    app.cutYawDeg = cutYaw;
+    app.cutTiltDeg = cutTilt;
+    if (!appBuild(app)) {
+        addLine("ERROR: %s", app.status); return 1;
+    }
+    app.cutOffsetKm = cutOffKm;
+    appUpdateRenderSettings(app);
+
+    MoviePipe fullPipe, smallPipe;
+    if (!fullPipe.open(ffmpeg, fullPath, FW, FH, fps, false, 0) ||
+        !smallPipe.open(ffmpeg, smallPath, SW, SH, fps, true, kbps)) {
+        addLine("ERROR: could not start ffmpeg.");
+        return 1;
+    }
+    std::vector<unsigned char> fullBuf((size_t)FW * FH * 3);
+    std::vector<unsigned char> smallBuf((size_t)SW * SH * 3);
+    RenderParams rp;
+    rp.colorMode = app.colorMode;
+    rp.radiusScale = app.radiusScale;
+    rp.vRef = app.init.vRef;
+    bool pipeOk = true;
+    auto captureFrame = [&]() {
+        app.sim.updateStats();
+        app.st = app.sim.stats();
+        app.sim.packRender(rp);
+        if (!rendererRenderOffscreen(FW, FH, app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), app.cam, app.rs, fullBuf.data())) {
+            pipeOk = false; return;
+        }
+        if (!fullPipe.write(fullBuf.data(), fullBuf.size())) pipeOk = false;
+        downscaleRGB(fullBuf.data(), FW, FH, smallBuf.data(), SW, SH);
+        if (!smallPipe.write(smallBuf.data(), smallBuf.size())) pipeOk = false;
+    };
+    captureFrame();
+    for (int done = 0; done < steps && pipeOk; ) {
+        int n = std::min(frameEvery, steps - done);
+        app.sim.step(n);
+        app.sim.synchronize();
+        done += n;
+        captureFrame();
+    }
+    int fullCode = fullPipe.close();
+    int smallCode = smallPipe.close();
+    app.sim.updateStats();
+    app.st = app.sim.stats();
+    addLine("movie prefix: %s", prefix.c_str());
+    addLine("scenario=%d particles=%d colorMode=%d viewMode=%d", scenario, app.st.count, colorMode, viewMode);
+    addLine("steps=%d frameEvery=%d fps=%d frames=%lld duration=%.2f s simTime=%.2f s", steps, frameEvery, fps, frames, duration, app.st.simTime);
+    addLine("full : %s  %dx%d  %.2f MB  ffmpeg exit %d", fullPath.c_str(), FW, FH, fileSizeOf(fullPath) / 1048576.0, fullCode);
+    addLine("small: %s  %dx%d  target bitrate %d kbps  %.2f MB  ffmpeg exit %d", smallPath.c_str(), SW, SH, kbps, fileSizeOf(smallPath) / 1048576.0, smallCode);
+    if (!pipeOk) addLine("WARNING: frame pipe failed before the end.");
+    FILE* f = fopen(reportPath.c_str(), "wb");
+    if (f) { fwrite(report.c_str(), 1, report.size(), f); fclose(f); }
+    if (!pipeOk) addLine("ERROR: frame pipe failed");
+    rendererShutdown();
+    if (g_hglrc) { wglMakeCurrent(nullptr, nullptr); wglDeleteContext(g_hglrc); }
+    if (g_hdc) ReleaseDC(g_hwnd, g_hdc);
+    if (g_hwnd) DestroyWindow(g_hwnd);
+    return pipeOk ? 0 : 3;
+}
+
+// ---------------------------------------------------------------------------
 // GUI
 // ---------------------------------------------------------------------------
 static int runGui(HINSTANCE hInst) {
@@ -461,13 +761,18 @@ static int runGui(HINSTANCE hInst) {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        // Camera controls (right drag = orbit, middle drag = pan, wheel = zoom)
+        // Camera controls (left/right drag = orbit, middle drag = pan, wheel = zoom)
+        float rr = std::max(app.init.domainRadius, 1.0f);
+        float minDist = 0.01f * rr, maxDist = 60.0f * rr;
         if (!io.WantCaptureMouse) {
             CamBasis cb;
             computeCamera(app.cam, g_w, g_h, cb);
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) || ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
                 app.cam.yawDeg -= io.MouseDelta.x * 0.25f;
                 app.cam.pitchDeg = clampf(app.cam.pitchDeg + io.MouseDelta.y * 0.25f, -85.0f, 85.0f);
+                if (app.cam.yawDeg > 180.0f) app.cam.yawDeg -= 360.0f;
+                if (app.cam.yawDeg < -180.0f) app.cam.yawDeg += 360.0f;
+                app.autoOrbit = false;
             }
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
                 float scale = app.cam.dist * 0.0014f;
@@ -476,13 +781,43 @@ static int runGui(HINSTANCE hInst) {
                 app.cam.targetZ -= (cb.right[2] * io.MouseDelta.x - cb.up[2] * io.MouseDelta.y) * scale;
             }
             if (io.MouseWheel != 0.0f) {
-                float rr = std::max(app.init.domainRadius, 1.0f);
                 app.cam.dist *= std::exp(-io.MouseWheel * 0.12f);
-                app.cam.dist = clampf(app.cam.dist, 0.02f * rr, 60.0f * rr);
+                app.cam.dist = clampf(app.cam.dist, minDist, maxDist);
             }
         }
-        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space)) {
-            if (app.built) app.playing = !app.playing;
+        if (!io.WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
+                if (app.built) app.playing = !app.playing;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) appResetCamera(app);
+            float ky = 0.0f, kp = 0.0f;
+            if (ImGui::IsKeyDown(ImGuiKey_LeftArrow)) ky += 1.0f;
+            if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) ky -= 1.0f;
+            if (ImGui::IsKeyDown(ImGuiKey_UpArrow)) kp += 1.0f;
+            if (ImGui::IsKeyDown(ImGuiKey_DownArrow)) kp -= 1.0f;
+            if (ky != 0.0f || kp != 0.0f) {
+                double fdt = nowSeconds() - lastTime;
+                if (fdt > 0.1) fdt = 0.1;
+                app.cam.yawDeg += ky * 70.0f * (float)fdt;
+                app.cam.pitchDeg = clampf(app.cam.pitchDeg + kp * 50.0f * (float)fdt, -85.0f, 85.0f);
+                app.autoOrbit = false;
+            }
+            if (ImGui::IsKeyDown(ImGuiKey_Equal) || ImGui::IsKeyDown(ImGuiKey_KeypadAdd)) {
+                double fdt = nowSeconds() - lastTime;
+                if (fdt > 0.1) fdt = 0.1;
+                app.cam.dist = clampf(app.cam.dist * std::exp(-1.4f * (float)fdt), minDist, maxDist);
+            }
+            if (ImGui::IsKeyDown(ImGuiKey_Minus) || ImGui::IsKeyDown(ImGuiKey_KeypadSubtract)) {
+                double fdt = nowSeconds() - lastTime;
+                if (fdt > 0.1) fdt = 0.1;
+                app.cam.dist = clampf(app.cam.dist * std::exp(1.4f * (float)fdt), minDist, maxDist);
+            }
+        }
+        if (app.autoOrbit) {
+            double fdt = nowSeconds() - lastTime;
+            if (fdt > 0.1) fdt = 0.1;
+            app.cam.yawDeg += 18.0f * (float)fdt;
+            if (app.cam.yawDeg > 180.0f) app.cam.yawDeg -= 360.0f;
         }
 
         drawUI(app);
@@ -549,5 +884,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmdLine, int nShow
     if (args.size() > 1 && args[1] == "--headless") return runHeadless(args);
     if (args.size() > 1 && args[1] == "--shot") return runShot(hInst, args, false);
     if (args.size() > 1 && args[1] == "--uishot") return runShot(hInst, args, true);
+    if (args.size() > 1 && args[1] == "--movie") return runMovie(hInst, args);
     return runGui(hInst);
 }

@@ -6,9 +6,11 @@
 #include <cmath>
 #include <vector>
 
-static GLuint g_partProg = 0, g_bgProg = 0;
+static GLuint g_partProg = 0, g_bgProg = 0, g_lineProg = 0;
 static GLuint g_partVAO = 0, g_quadVBO = 0, g_posVBO = 0, g_colVBO = 0;
-static GLuint g_bgVAO = 0;
+static GLuint g_bgVAO = 0, g_lineVAO = 0, g_lineVBO = 0;
+static GLuint g_offFBO = 0, g_offColor = 0, g_offDepth = 0;
+static int g_offW = 0, g_offH = 0;
 static GLint g_uLoc_cache[16];
 
 static const char* PART_VS = R"GLSL(
@@ -107,6 +109,25 @@ void main() {
 }
 )GLSL";
 
+static const char* LINE_VS = R"GLSL(
+#version 330 core
+layout(location = 0) in vec3 aPos;
+uniform mat4 uView;
+uniform mat4 uProj;
+void main() {
+    gl_Position = uProj * uView * vec4(aPos, 1.0);
+}
+)GLSL";
+
+static const char* LINE_FS = R"GLSL(
+#version 330 core
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() {
+    fragColor = uColor;
+}
+)GLSL";
+
 static bool compileShader(GLenum type, const char* src, GLuint& out, std::string& err) {
     GLuint s = glCreateShader(type);
     glShaderSource(s, 1, &src, nullptr);
@@ -177,6 +198,7 @@ bool rendererInit(std::string& err) {
     if (!loadGLFunctions(err)) return false;
     if (!linkProgram(PART_VS, PART_FS, g_partProg, err)) return false;
     if (!linkProgram(BG_VS, BG_FS, g_bgProg, err)) return false;
+    if (!linkProgram(LINE_VS, LINE_FS, g_lineProg, err)) return false;
 
     static const float quad[8] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glGenVertexArrays(1, &g_partVAO);
@@ -202,6 +224,15 @@ bool rendererInit(std::string& err) {
     glBindVertexArray(0);
 
     glGenVertexArrays(1, &g_bgVAO);
+
+    glGenVertexArrays(1, &g_lineVAO);
+    glBindVertexArray(g_lineVAO);
+    glGenBuffers(1, &g_lineVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, g_lineVBO);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, (const void*)0);
+    glBindVertexArray(0);
+
     glDisable(GL_CULL_FACE);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
@@ -211,12 +242,19 @@ bool rendererInit(std::string& err) {
 void rendererShutdown() {
     if (g_partProg) glDeleteProgram(g_partProg);
     if (g_bgProg) glDeleteProgram(g_bgProg);
+    if (g_lineProg) glDeleteProgram(g_lineProg);
     if (g_partVAO) glDeleteVertexArrays(1, &g_partVAO);
     if (g_bgVAO) glDeleteVertexArrays(1, &g_bgVAO);
+    if (g_lineVAO) glDeleteVertexArrays(1, &g_lineVAO);
     if (g_quadVBO) glDeleteBuffers(1, &g_quadVBO);
     if (g_posVBO) glDeleteBuffers(1, &g_posVBO);
     if (g_colVBO) glDeleteBuffers(1, &g_colVBO);
-    g_partProg = g_bgProg = g_partVAO = g_bgVAO = 0;
+    if (g_lineVBO) glDeleteBuffers(1, &g_lineVBO);
+    if (g_offFBO) glDeleteFramebuffers(1, &g_offFBO);
+    if (g_offColor) glDeleteRenderbuffers(1, &g_offColor);
+    if (g_offDepth) glDeleteRenderbuffers(1, &g_offDepth);
+    g_partProg = g_bgProg = g_lineProg = g_partVAO = g_bgVAO = g_lineVAO = 0;
+    g_offFBO = g_offColor = g_offDepth = 0; g_offW = g_offH = 0;
 }
 
 void rendererDraw(const float* posRad, const float* color, int count, int vpW, int vpH, const Camera& cam, const RenderSettings& rs) {
@@ -262,8 +300,74 @@ void rendererDraw(const float* posRad, const float* color, int count, int vpW, i
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)count * 16, color, GL_STREAM_DRAW);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
     }
+    // Cut plane outline and grid
+    if (rs.cutEnabled && rs.cutPlaneOn && (rs.planeHalfU > 0.0f || rs.planeHalfV > 0.0f)) {
+        const int N = 8;
+        std::vector<float> grid, border;
+        grid.reserve(4 * (N + 1) * 3);
+        border.reserve(8 * 3);
+        auto P = [&](float u, float v, std::vector<float>& dst) {
+            for (int k = 0; k < 3; ++k)
+                dst.push_back(rs.planeC[k] + rs.planeU[k] * u + rs.planeV[k] * v);
+        };
+        for (int i = 0; i <= N; ++i) {
+            float fu = -rs.planeHalfU + 2.0f * rs.planeHalfU * (float)i / (float)N;
+            float fv = -rs.planeHalfV + 2.0f * rs.planeHalfV * (float)i / (float)N;
+            P(fu, -rs.planeHalfV, grid); P(fu, rs.planeHalfV, grid);
+            P(-rs.planeHalfU, fv, grid); P(rs.planeHalfU, fv, grid);
+        }
+        P(-rs.planeHalfU, -rs.planeHalfV, border); P(rs.planeHalfU, -rs.planeHalfV, border);
+        P(rs.planeHalfU, -rs.planeHalfV, border); P(rs.planeHalfU, rs.planeHalfV, border);
+        P(rs.planeHalfU, rs.planeHalfV, border); P(-rs.planeHalfU, rs.planeHalfV, border);
+        P(-rs.planeHalfU, rs.planeHalfV, border); P(-rs.planeHalfU, -rs.planeHalfV, border);
+
+        glUseProgram(g_lineProg);
+        glUniformMatrix4fv(glGetUniformLocation(g_lineProg, "uView"), 1, GL_FALSE, cb.view);
+        glUniformMatrix4fv(glGetUniformLocation(g_lineProg, "uProj"), 1, GL_FALSE, cb.proj);
+        glBindVertexArray(g_lineVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, g_lineVBO);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glUniform4f(glGetUniformLocation(g_lineProg, "uColor"), 0.35f, 0.80f, 1.0f, 0.30f);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(grid.size() * sizeof(float)), grid.data(), GL_STREAM_DRAW);
+        glDrawArrays(GL_LINES, 0, (GLsizei)(grid.size() / 3));
+        glUniform4f(glGetUniformLocation(g_lineProg, "uColor"), 0.60f, 0.95f, 1.0f, 0.90f);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(border.size() * sizeof(float)), border.data(), GL_STREAM_DRAW);
+        glDrawArrays(GL_LINES, 0, (GLsizei)(border.size() / 3));
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     glBindVertexArray(0);
     glUseProgram(0);
+}
+
+bool rendererRenderOffscreen(int w, int h, const float* posRad, const float* color, int count, const Camera& cam, const RenderSettings& rs, unsigned char* outRGB) {
+    if (w <= 0 || h <= 0) return false;
+    if (!g_offFBO || g_offW != w || g_offH != h) {
+        if (g_offFBO) { glDeleteFramebuffers(1, &g_offFBO); g_offFBO = 0; }
+        if (g_offColor) { glDeleteRenderbuffers(1, &g_offColor); g_offColor = 0; }
+        if (g_offDepth) { glDeleteRenderbuffers(1, &g_offDepth); g_offDepth = 0; }
+        glGenFramebuffers(1, &g_offFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_offFBO);
+        glGenRenderbuffers(1, &g_offColor);
+        glBindRenderbuffer(GL_RENDERBUFFER, g_offColor);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB8, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_offColor);
+        glGenRenderbuffers(1, &g_offDepth);
+        glBindRenderbuffer(GL_RENDERBUFFER, g_offDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_offDepth);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) return false;
+        g_offW = w; g_offH = h;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, g_offFBO);
+    rendererDraw(posRad, color, count, w, h, cam, rs);
+    bool ok = rendererReadPixels(w, h, outRGB);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return ok;
 }
 
 bool rendererReadPixels(int w, int h, unsigned char* outRGB) {

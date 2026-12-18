@@ -9,6 +9,9 @@ struct Camera {
 struct RenderSettings {
     int cutEnabled;
     float cutNormalX, cutNormalY, cutNormalZ, cutD;
+    // Cut plane outline and grid (world space)
+    int cutPlaneOn;
+    float planeC[3], planeU[3], planeV[3], planeHalfU, planeHalfV;
 };
 
 struct CamBasis {
@@ -24,3 +27,5 @@ void rendererShutdown();
 void rendererDraw(const float* posRad, const float* color, int count, int vpW, int vpH, const Camera& cam, const RenderSettings& rs);
 // Reads back the current back buffer after rendering into an RGB byte buffer (w*h*3), origin bottom-left.
 bool rendererReadPixels(int w, int h, unsigned char* outRGB);
+// Renders one frame into an off-screen target at w x h and returns top-origin RGB (w*h*3).
+bool rendererRenderOffscreen(int w, int h, const float* posRad, const float* color, int count, const Camera& cam, const RenderSettings& rs, unsigned char* outRGB);

@@ -32,6 +32,15 @@ PFN_glUniformMatrix4fv glUniformMatrix4fv = nullptr;
 PFN_glDrawArraysInstanced glDrawArraysInstanced = nullptr;
 PFN_glUseProgram glUseProgram = nullptr;
 PFN_glDeleteProgram glDeleteProgram = nullptr;
+PFN_glGenFramebuffers glGenFramebuffers = nullptr;
+PFN_glBindFramebuffer glBindFramebuffer = nullptr;
+PFN_glDeleteFramebuffers glDeleteFramebuffers = nullptr;
+PFN_glGenRenderbuffers glGenRenderbuffers = nullptr;
+PFN_glBindRenderbuffer glBindRenderbuffer = nullptr;
+PFN_glDeleteRenderbuffers glDeleteRenderbuffers = nullptr;
+PFN_glRenderbufferStorage glRenderbufferStorage = nullptr;
+PFN_glFramebufferRenderbuffer glFramebufferRenderbuffer = nullptr;
+PFN_glCheckFramebufferStatus glCheckFramebufferStatus = nullptr;
 
 static PROC getProc(const char* name) {
     PROC p = wglGetProcAddress(name);
@@ -77,6 +86,15 @@ bool loadGLFunctions(std::string& err) {
         {"glDrawArraysInstanced", (void**)&glDrawArraysInstanced},
         {"glUseProgram", (void**)&glUseProgram},
         {"glDeleteProgram", (void**)&glDeleteProgram},
+        {"glGenFramebuffers", (void**)&glGenFramebuffers},
+        {"glBindFramebuffer", (void**)&glBindFramebuffer},
+        {"glDeleteFramebuffers", (void**)&glDeleteFramebuffers},
+        {"glGenRenderbuffers", (void**)&glGenRenderbuffers},
+        {"glBindRenderbuffer", (void**)&glBindRenderbuffer},
+        {"glDeleteRenderbuffers", (void**)&glDeleteRenderbuffers},
+        {"glRenderbufferStorage", (void**)&glRenderbufferStorage},
+        {"glFramebufferRenderbuffer", (void**)&glFramebufferRenderbuffer},
+        {"glCheckFramebufferStatus", (void**)&glCheckFramebufferStatus},
     };
     for (auto& e : table) {
         *e.dst = (void*)getProc(e.name);

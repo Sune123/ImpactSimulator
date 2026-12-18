@@ -1,10 +1,12 @@
 #include "app.h"
 #include "imgui.h"
 #include "materials.h"
+#include "math3d.h"
 #include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <cstdarg>
+#include <algorithm>
 
 static void fmtSI(double v, const char* unit, char* buf, size_t n) {
     double a = std::fabs(v);
@@ -41,10 +43,10 @@ static void drawLegend(App& app) {
     fmtSI(app.init.vRef, "m/s", vref, sizeof(vref));
     switch (app.colorMode) {
         case 0:
-            ImGui::TextWrapped("Temperature from shock heating (approx.): dark red = 300 K, orange = ~30,000 K, yellow-white = up to 1,000,000 K.");
+            ImGui::TextWrapped("Temperature from shock heating (approx.): dark red = 300 K, orange ~30,000 K, yellow-white up to 1,000,000 K.");
             break;
         case 1:
-            ImGui::TextWrapped("Pressure (signed log scale). Positive: dark blue (0.1 MPa) -> cyan -> green -> yellow -> white (3 TPa). Negative (tension): light blue, brighter = stronger tension.");
+            ImGui::TextWrapped("Pressure, signed log scale: dark blue 0.1 MPa -> cyan -> green -> yellow -> white 3 TPa. Tension: light blue, brighter = stronger.");
             break;
         case 2:
             ImGui::TextWrapped("Density, log scale: dark (16 kg/m^3) -> purple -> orange -> pale yellow (16,000 kg/m^3).");
@@ -66,9 +68,9 @@ void drawUI(App& app) {
     float winH = io.DisplaySize.y;
     ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(404, winH - 20), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 2));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 1));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 2));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 5));
     ImGui::Begin("Impact Simulator", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
 
     const PresetDef* presets = getPresets();
@@ -141,8 +143,27 @@ void drawUI(App& app) {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset view", ImVec2(110, 26))) appResetCamera(app);
     ImGui::SliderInt("Steps per frame", &app.stepsPerFrame, 1, 8);
+
+    // ---------------- Camera ----------------
+    ImGui::SeparatorText("Camera");
+    {
+        float rr = std::max(app.init.domainRadius, 1.0f);
+        float minD = 0.01f * rr, maxD = 60.0f * rr;
+        if (ImGui::Button("Zoom in", ImVec2(86, 26))) app.cam.dist = clampf(app.cam.dist * 0.75f, minD, maxD);
+        ImGui::SameLine();
+        if (ImGui::Button("Zoom out", ImVec2(86, 26))) app.cam.dist = clampf(app.cam.dist * 1.333f, minD, maxD);
+        ImGui::SameLine();
+        if (ImGui::Button("Reset view", ImVec2(160, 26))) appResetCamera(app);
+        if (ImGui::Button("Front", ImVec2(80, 24))) { app.cam.yawDeg = -90.0f; app.cam.pitchDeg = 0.0f; app.autoOrbit = false; }
+        ImGui::SameLine();
+        if (ImGui::Button("Side", ImVec2(80, 24))) { app.cam.yawDeg = 0.0f; app.cam.pitchDeg = 0.0f; app.autoOrbit = false; }
+        ImGui::SameLine();
+        if (ImGui::Button("Top", ImVec2(80, 24))) { app.cam.pitchDeg = 85.0f; app.autoOrbit = false; }
+        ImGui::SameLine();
+        ImGui::Checkbox("Auto-orbit", &app.autoOrbit);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slowly turn the camera around the target so you see the event from all sides.");
+    }
 
     // ---------------- View ----------------
     ImGui::SeparatorText("View");
@@ -153,12 +174,27 @@ void drawUI(App& app) {
     ImGui::Combo("Color mode", &app.colorMode, colorNames, 6);
     if (ImGui::SliderFloat("Particle size", &app.radiusScale, 0.4f, 2.5f, "%.2fx")) {}
     if (app.viewMode == 1) {
-        static const char* axisNames[3] = {"X (cut left/right)", "Y (cut front/back)", "Z (cut top/bottom)"};
-        ImGui::Combo("Cut plane axis", &app.cutAxis, axisNames, 3);
-        float maxKm = app.init.domainRadius / 1000.0f * 1.2f;
-        ImGui::SliderFloat("Cut position", &app.cutOffsetKm, -maxKm, maxKm, "%.1f km");
+        if (ImGui::Button("X plane", ImVec2(110, 24))) { app.cutYawDeg = 0.0f; app.cutTiltDeg = 0.0f; }
+        ImGui::SameLine();
+        if (ImGui::Button("Y plane", ImVec2(110, 24))) { app.cutYawDeg = 90.0f; app.cutTiltDeg = 0.0f; }
+        ImGui::SameLine();
+        if (ImGui::Button("Z plane", ImVec2(110, 24))) { app.cutYawDeg = 0.0f; app.cutTiltDeg = 90.0f; }
+        ImGui::SliderFloat("Plane yaw", &app.cutYawDeg, -180.0f, 180.0f, "%.0f deg");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Direction of the cut plane normal around the vertical axis.\n0 = X plane (side cut), 90 = Y plane (front/back cut).");
+        ImGui::SliderFloat("Plane tilt", &app.cutTiltDeg, -90.0f, 90.0f, "%.0f deg");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tilt of the cut plane normal away from horizontal.\n90 = Z plane (horizontal cut, top/bottom).");
+        float maxKm = appCutRangeKm(app);
+        if (maxKm < 1e-3f) maxKm = 1e-3f;
+        app.cutOffsetKm = clampf(app.cutOffsetKm, -maxKm, maxKm);
+        ImGui::SliderFloat("Cut position", &app.cutOffsetKm, -maxKm, maxKm, "%.2f km");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move the plane along its normal.\n0 = through the centre of the impact site.");
         ImGui::Checkbox("Invert cut side", &app.cutInvert);
-        if (ImGui::Button("Center cut")) app.cutOffsetKm = 0.0f;
+        ImGui::SameLine();
+        ImGui::Checkbox("Show plane", &app.cutPlaneOn);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw the cut plane outline and grid so you can see where it cuts.");
+        if (ImGui::Button("Center cut", ImVec2(130, 24))) app.cutOffsetKm = 0.0f;
+        ImGui::SameLine();
+        if (ImGui::Button("Reset cut", ImVec2(130, 24))) { app.cutYawDeg = 0.0f; app.cutTiltDeg = 0.0f; app.cutOffsetKm = 0.0f; app.cutInvert = false; app.cutPlaneOn = true; }
     }
     drawLegend(app);
 
@@ -173,9 +209,8 @@ void drawUI(App& app) {
         fmtSI(st.internal, "J", b4, sizeof(b4));
         fmtSI(st.potentialSelf + st.potentialCentral, "J", b5, sizeof(b5));
         fmtSI(st.total, "J", b6, sizeof(b6));
-        ImGui::Text("Sim time:   %s   (dt = %s)", b1, b2);
-        ImGui::Text("Steps:      %lld   (%d particles)", st.stepCount, st.count);
-        ImGui::Text("Step time:  %.2f ms/step   FPS %.0f", app.lastStepMs, app.fps);
+        ImGui::Text("Sim time: %s (dt %s)   Steps %lld", b1, b2, st.stepCount);
+        ImGui::Text("Step %.2f ms   FPS %.0f   (%d particles)", app.lastStepMs, app.fps, st.count);
         ImGui::Text("Kinetic energy:   %s", b3);
         ImGui::Text("Internal (heat):  %s", b4);
         ImGui::Text("Potential energy: %s", b5);
@@ -184,7 +219,7 @@ void drawUI(App& app) {
         double rel = (st.impactEnergy > 0.0) ? dE / st.impactEnergy * 100.0 : 0.0;
         fmtSI(dE, "J", b7, sizeof(b7));
         double relTot = (std::fabs(st.totalInitial) > 1e-30) ? dE / std::fabs(st.totalInitial) * 100.0 : 0.0;
-        ImGui::Text("Drift vs t=0:     %s (%.3f %% |E0|, %.2f %% impact E)", b7, relTot, rel);
+        ImGui::Text("Drift: %s (%.3f %% |E0|, %.2f %% impE)", b7, relTot, rel);
         double mom = std::sqrt(st.momentum[0] * st.momentum[0] + st.momentum[1] * st.momentum[1] + st.momentum[2] * st.momentum[2]);
         fmtSI(mom, "kg m/s", b8, sizeof(b8));
         ImGui::Text("Momentum:         %s", b8);
@@ -195,13 +230,10 @@ void drawUI(App& app) {
         fmtSI(st.ejectedMass, "kg", b5, sizeof(b5));
         fmtSI(st.escapedMass, "kg", b6, sizeof(b6));
         double totalMass = app.init.planetMass + app.init.impactorMass + 1e-9;
-        ImGui::Text("Ejected mass: %s (%.3f %% of total)", b5, 100.0 * st.ejectedMass / totalMass);
-        ImGui::Text("Escaped mass: %s (%.3f %% of total)", b6, 100.0 * st.escapedMass / totalMass);
-        ImGui::Text("Max shock T:  %.0f K   (%.1f kK)", st.maxTemp, st.maxTemp / 1000.0);
+        ImGui::Text("Ejected %s (%.2f%%)  Escaped %s (%.2f%%)", b5, 100.0 * st.ejectedMass / totalMass, b6, 100.0 * st.escapedMass / totalMass);
         fmtSI(st.maxPressure, "Pa", b7, sizeof(b7));
         fmtSI(st.maxVel, "m/s", b8, sizeof(b8));
-        ImGui::Text("Max |pressure|: %s", b7);
-        ImGui::Text("Max speed:      %s", b8);
+        ImGui::Text("Max T %.0f K   |P| %s   v %s", st.maxTemp, b7, b8);
     } else {
         ImGui::TextWrapped("No simulation loaded.");
     }
@@ -218,6 +250,6 @@ void drawUI(App& app) {
         if (app.init.globalMode) ImGui::Text("Planet radius: %.0f km  |  Moon radius: %.0f km", app.init.planetRadius * kmPerUnit, (double)app.params.impactorRadius * kmPerUnit);
         else ImGui::Text("Target block: %.0f x %.0f km, depth %.0f km", app.init.blockW * kmPerUnit, app.init.blockW * kmPerUnit, app.init.blockD * kmPerUnit);
     }
-    ImGui::TextDisabled("Right-drag: orbit   Middle-drag: pan   Wheel: zoom   Space: play/pause");
+    ImGui::TextDisabled("Left/Right-drag: orbit   Middle-drag: pan   Wheel or +/-: zoom\nArrow keys: orbit   Home: reset view   Space: play/pause");
     ImGui::End();
 }

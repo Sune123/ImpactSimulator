@@ -11,6 +11,10 @@ build_log.txt
 # Headless / screenshot output
 out.txt
 *.ppm
+movies/
+
+# Local ffmpeg binary (needed only for --movie)
+tools/ffmpeg/
 
 # Freebuff Desktop project metadata
 .freebuff/

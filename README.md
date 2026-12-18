@@ -35,17 +35,22 @@ Controls:
 
 | Input | Action |
 |---|---|
-| Right mouse drag | Orbit camera |
+| Left or right mouse drag | Orbit camera (all angles) |
 | Middle mouse drag | Pan camera |
-| Mouse wheel | Zoom |
+| Mouse wheel, `+` / `-`, or Zoom buttons | Zoom in / out |
+| Arrow keys | Orbit camera |
+| Home | Reset camera |
 | Space | Play / pause |
-| UI panel | Preset, impactor radius/speed/angle/material, target material, particle count (50k-600k), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, view mode, color mode, particle size, cross-section axis/position/invert |
+| UI panel | Preset, impactor radius/speed/angle/material, target material, particle count (50k-600k), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
 
 Views:
 
 - **Space view** - outside view of the body / surface block.
-- **Cross-section** - per-fragment cut plane. Per-axis cut position (default X = 0, through the impact point),
-  invertible. Works for every color mode.
+- **Cross-section** - per-fragment cut plane with any orientation. Quick X/Y/Z plane buttons, or set the
+  normal with Plane yaw and Plane tilt. Cut position moves the plane along the normal, Invert flips which side
+  stays visible, and Show plane draws the plane outline and grid in the 3D view. Works for every color mode.
+- **Camera** - orbit with left/right drag or the arrow keys, pan with middle drag, zoom with the wheel, `+`/`-`
+  or the buttons. Front/Side/Top give standard directions, Auto-orbit slowly turns around the target.
 
 Color modes: Temperature, Pressure, Density, Velocity, Material, Damage (fracture). The color scale explanation
 for the selected mode is shown in the panel.
@@ -142,13 +147,33 @@ Example: `--headless 0 300 200000 report.txt` reproduces the Chicxulub numbers a
 ```
 ImpactSimulator.exe                                  launch GUI
 ImpactSimulator.exe --headless <scenario 0-3> <steps> [count] [outfile] [accuracy]
-ImpactSimulator.exe --shot <scenario> <steps> <colorMode> <out.ppm> [count] [viewMode]
-ImpactSimulator.exe --uishot <scenario> <steps> <colorMode> <out.ppm> [count] [viewMode]
+ImpactSimulator.exe --shot <scenario> <steps> <colorMode> <out.ppm> [count] [viewMode] [cutYaw] [cutTilt] [cutOffsetKm]
+ImpactSimulator.exe --uishot <scenario> <steps> <colorMode> <out.ppm> [count] [viewMode] [cutYaw] [cutTilt] [cutOffsetKm]
+ImpactSimulator.exe --movie <scenario> <steps> <colorMode> <outPrefix> [count] [viewMode] [fps] [frameEvery] [cutYaw] [cutTilt] [cutOffsetKm]
 ```
 
 `viewMode`: 0 = space, 1 = cross-section. `colorMode`: 0 temperature, 1 pressure, 2 density, 3 velocity,
 4 material, 5 damage. `accuracy`: 0/1/2 self-gravity accuracy. PPM files can be converted with PIL:
 `python -c "from PIL import Image; Image.open('x.ppm').save('x.png')"`.
+
+## Movie export
+
+`--movie` renders every simulation step as one video frame (set `frameEvery` > 1 to take fewer frames) and
+encodes two H.264 MP4 files with ffmpeg:
+
+- `<outPrefix>_full.mp4` - 1920x1080, quality CRF 18 (clean 3D view, no UI panel).
+- `<outPrefix>_small.mp4` - 640x360, bitrate chosen from the clip length so the file targets about 9.5 MB
+  (about 10 MB, small enough to mail).
+
+It also writes `<outPrefix>_movie.txt` with frame count, bitrate and final file sizes. ffmpeg is needed only for
+this mode: put `ffmpeg.exe` in `tools\ffmpeg\bin\`, next to the exe, or on `PATH`, or set the `FFMPEG`
+environment variable to its full path. Example:
+
+```
+build\ImpactSimulator.exe --movie 3 950 0 movies\moon_into_earth 200000 0 30 1
+```
+
+Optional `[cutYaw] [cutTilt] [cutOffsetKm]` set the cut plane when `viewMode = 1` (cross-section).
 
 ## Source layout
 
