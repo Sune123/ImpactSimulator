@@ -1,0 +1,20 @@
+# Build outputs
+build/
+build_log.txt
+*.obj
+*.exe
+*.exp
+*.lib
+*.pdb
+*.ilk
+
+# Headless / screenshot output
+out.txt
+*.ppm
+
+# Freebuff Desktop project metadata
+.freebuff/
+
+# Visual Studio / editor files
+.vs/
+*.user
