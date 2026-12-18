@@ -24,7 +24,8 @@ if not exist build\obj mkdir build\obj
 set "NVINC=-Xcompiler /MD -Xcompiler /X -Xcompiler /I%TC%\v141\include -Xcompiler /I%TC%\sdk10\Include\%SDKV%\ucrt -Xcompiler /I%TC%\sdk10\Include\%SDKV%\shared -Xcompiler /I%TC%\sdk10\Include\%SDKV%\um -Xcompiler /I%TC%\sdk10\Include\%SDKV%\winrt -Xcompiler /I%ROOT%\src"
 
 echo [1/4] Compiling CUDA kernels...
-nvcc -c -O3 -arch=sm_61 -std=c++14 %NVINC% "%ROOT%\src\sim_cuda.cu" -o "%ROOT%\build\obj\sim_cuda.obj"
+rem --- GPU targets: native SASS for Pascal/Volta/Turing, plus PTX 6.1 that newer drivers JIT-compile for any newer GPU ---
+nvcc -c -O3 -std=c++14 -gencode arch=compute_61,code=sm_61 -gencode arch=compute_70,code=sm_70 -gencode arch=compute_75,code=sm_75 -gencode arch=compute_61,code=compute_61 %NVINC% "%ROOT%\src\sim_cuda.cu" -o "%ROOT%\build\obj\sim_cuda.obj"
 if errorlevel 1 goto :fail
 
 echo [2/4] Compiling application...

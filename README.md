@@ -11,7 +11,8 @@ the event either from space or as an interactive cross-section.
 
 Requirements (as used here):
 
-- Windows x64, NVIDIA GPU with compute capability >= 6.1, CUDA Toolkit 10.1
+- Windows x64, NVIDIA GPU with compute capability >= 6.1 (Pascal or newer), CUDA Toolkit 10.1
+  (kernels are built for sm_61, sm_70 and sm_75, plus PTX 6.1 for newer GPUs via driver JIT)
 - MSVC 14.16 (VS 2017 toolset) + Windows 10 SDK
 - Python 3 with Pillow (only for converting screenshots PPM -> PNG; optional)
 
@@ -24,6 +25,19 @@ build.bat
 The script compiles the CUDA kernels with `nvcc -c` and links with `cl` (no CMake / VS project needed),
 producing `build/ImpactSimulator.exe`. Third-party code: ImGui v1.91.8 (vendored in `third_party/imgui`, MIT).
 Everything else (Win32 window, WGL 3.3 context, GL loader) is in `src/`.
+
+## Installer
+
+`installer\ImpactSimulator.iss` makes a per-user Windows installer with Inno Setup 6:
+
+```
+powershell -ExecutionPolicy Bypass -File installer\make_icon.ps1
+ISCC.exe installer\ImpactSimulator.iss
+```
+
+Output: `dist\ImpactSimulator-Setup.exe`. It installs the exe, `ffmpeg.exe` (for `--movie`) and the
+VC++ runtime DLLs into `%LOCALAPPDATA%\Programs\ImpactSimulator`, with a Start menu shortcut and an
+optional desktop shortcut. No admin rights are needed. Uninstall from Windows Settings > Apps.
 
 ## Run
 

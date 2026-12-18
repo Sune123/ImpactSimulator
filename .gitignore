@@ -12,6 +12,7 @@ build_log.txt
 out.txt
 *.ppm
 movies/
+dist/
 
 # Local ffmpeg binary (needed only for --movie)
 tools/ffmpeg/
