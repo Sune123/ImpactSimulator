@@ -177,7 +177,8 @@ void drawUI(App& app) {
         }
         if (finishing) ImGui::EndDisabled();
         if (wasRec) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Record the 3D view at 30 fps while it runs, including camera moves.\nWrites movies\\impact_<date>_<time>_full.mp4 (1920x1080) and a small _small.mp4 (640x360, about 9 MB per minute) next to the exe.\nPress Stop recording to finish and save the files.");
+        // Never show the tooltip while recording: it would float over the captured screen image.
+        if (!app.movieRec && ImGui::IsItemHovered()) ImGui::SetTooltip("Record the window exactly as you see it at 30 fps, including your camera angle, zoom, cut plane and the panel.\nWrites movies\\impact_<date>_<time>_full.mp4 (window size) and a small _small.mp4 (640 px wide, about 9 MB per minute) next to the exe.\nPress Stop recording to finish and save the files.");
     }
 
     // ---------------- Camera ----------------

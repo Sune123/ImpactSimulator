@@ -139,20 +139,30 @@ struct SphereSpec {
     const MatParams* mp;
 };
 
+static inline float hostKernelW(float q) {
+    if (q >= 2.0f) return 0.0f;
+    if (q < 1.0f) return 1.0f - 1.5f * q * q + 0.75f * q * q * q;
+    float t = 2.0f - q;
+    return 0.25f * t * t * t;
+}
+
 static int addSphere(const SphereSpec& s, SimInitData& out) {
     double V = 4.0 / 3.0 * PI_D * (double)s.R * s.R * s.R;
     float spacing = (float)cbrt(V / (double)s.Nreq);
     int n = (int)ceil(s.R / spacing) + 1;
-    // Generate jittered lattice points first so mass and h use the actual count.
+    // Generate lattice points first so mass and h use the actual count.
+    // Hydrostatic bodies use a clean lattice (no random jitter) so the SPH density
+    // stays close to rho0; jitter creates density/pressure noise that heats the core.
+    float jitAmp = s.hydrostatic ? 0.0f : 0.06f;
     std::vector<float> lx, ly, lz;
     size_t est = (size_t)((double)s.Nreq * 1.3) + 64;
     lx.reserve(est); ly.reserve(est); lz.reserve(est);
     for (int i = -n; i <= n; ++i) {
         for (int j = -n; j <= n; ++j) {
             for (int k = -n; k <= n; ++k) {
-                float x = (i + 0.06f * jitter(i, j, k, 1)) * spacing;
-                float y = (j + 0.06f * jitter(i, j, k, 2)) * spacing;
-                float z = (k + 0.06f * jitter(i, j, k, 3)) * spacing;
+                float x = (i + jitAmp * jitter(i, j, k, 1)) * spacing;
+                float y = (j + jitAmp * jitter(i, j, k, 2)) * spacing;
+                float z = (k + jitAmp * jitter(i, j, k, 3)) * spacing;
                 if (x * x + y * y + z * z > s.R * s.R) continue;
                 lx.push_back(x); ly.push_back(y); lz.push_back(z);
             }
@@ -163,6 +173,64 @@ static int addSphere(const SphereSpec& s, SimInitData& out) {
     float mPart = (float)((double)s.rho0 * V / (double)cnt);
     float h = (float)cbrt(V / (double)cnt);
     float visR = 0.62f * h;
+
+    // Hydrostatic bodies: compute the SPH density each particle actually sees
+    // (same cubic-spline sum with the uniform h as the device density kernel).
+    // Then choose u0 so the resulting pressure equals the smooth analytic
+    // hydrostatic pressure at that radius. Without this, pressure noise from the
+    // lattice / jitter drives artificial heating in the deep interior.
+    std::vector<float> rhoSph;
+    if (s.hydrostatic) {
+        rhoSph.assign(cnt, (float)s.rho0);
+        float minx = 1e30f, miny = 1e30f, minz = 1e30f, maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
+        for (int q = 0; q < cnt; ++q) {
+            minx = std::min(minx, lx[q]); maxx = std::max(maxx, lx[q]);
+            miny = std::min(miny, ly[q]); maxy = std::max(maxy, ly[q]);
+            minz = std::min(minz, lz[q]); maxz = std::max(maxz, lz[q]);
+        }
+        float cell = 2.0f * h;
+        float x0 = minx - cell, y0 = miny - cell, z0 = minz - cell;
+        int gx = (int)((maxx - minx) / cell) + 3;
+        int gy = (int)((maxy - miny) / cell) + 3;
+        int gz = (int)((maxz - minz) / cell) + 3;
+        std::vector<int> head((size_t)gx * gy * gz, -1);
+        std::vector<int> next(cnt, -1);
+        std::vector<int> cidx(cnt, 0);
+        for (int q = 0; q < cnt; ++q) {
+            int ix = std::min(gx - 1, std::max(0, (int)((lx[q] - x0) / cell)));
+            int iy = std::min(gy - 1, std::max(0, (int)((ly[q] - y0) / cell)));
+            int iz = std::min(gz - 1, std::max(0, (int)((lz[q] - z0) / cell)));
+            int c = ix + gx * (iy + gy * iz);
+            cidx[q] = c;
+            next[q] = head[c];
+            head[c] = q;
+        }
+        const float invPiH3 = 1.0f / (3.14159265358979f * h * h * h);
+        for (int q = 0; q < cnt; ++q) {
+            int ix = cidx[q] % gx;
+            int iy = (cidx[q] / gx) % gy;
+            int iz = cidx[q] / (gx * gy);
+            float rho = 0.0f;
+            for (int dz = -1; dz <= 1; ++dz) {
+                int zz = iz + dz; if (zz < 0 || zz >= gz) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int yy = iy + dy; if (yy < 0 || yy >= gy) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int xx = ix + dx; if (xx < 0 || xx >= gx) continue;
+                        for (int j = head[xx + gx * (yy + gy * zz)]; j >= 0; j = next[j]) {
+                            float rx = lx[q] - lx[j], ry = ly[q] - ly[j], rz = lz[q] - lz[j];
+                            float r = sqrtf(rx * rx + ry * ry + rz * rz);
+                            float qq = r / h;
+                            if (qq >= 2.0f) continue;
+                            rho += mPart * hostKernelW(qq) * invPiH3;
+                        }
+                    }
+                }
+            }
+            rhoSph[q] = std::max(rho, 1.0f);
+        }
+    }
+
     out.px.reserve(out.px.size() + cnt); out.py.reserve(out.py.size() + cnt); out.pz.reserve(out.pz.size() + cnt);
     out.vx.reserve(out.vx.size() + cnt); out.vy.reserve(out.vy.size() + cnt); out.vz.reserve(out.vz.size() + cnt);
     out.mass.reserve(out.mass.size() + cnt); out.h.reserve(out.h.size() + cnt); out.visR.reserve(out.visR.size() + cnt);
@@ -186,7 +254,7 @@ static int addSphere(const SphereSpec& s, SimInitData& out) {
             double r2 = (double)x * x + (double)y * y + (double)z * z;
             double P = (2.0 * PI_D / 3.0) * G_CONST * (double)s.rho0 * s.rho0 *
                        ((double)s.R * s.R - r2);
-            u0 = solveU((float)s.rho0, P, *s.mp);
+            u0 = solveU(rhoSph[q], P, *s.mp);
         }
         out.u0.push_back(u0);
     }

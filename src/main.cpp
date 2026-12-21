@@ -608,14 +608,16 @@ static long long fileSizeOf(const std::string& path) {
 
 // ---------------------------------------------------------------------------
 // GUI movie recording: "Record movie" button in the app panel.
-// Captures the 3D view at 30 fps in real time (what you see, including
-// camera moves) to movies\impact_<date>_<time>_full.mp4 (1920x1080) and
-// _small.mp4 (640x360, about 1200 kbps ~ 9 MB per minute).
+// Captures the window framebuffer exactly as rendered at 30 fps in real time
+// (camera angle, zoom, cut plane, color mode and UI panel) to
+// movies\impact_<date>_<time>_full.mp4 (window size) and _small.mp4
+// (640 px wide, about 1200 kbps ~ 9 MB per minute).
 // ---------------------------------------------------------------------------
 struct GuiMovie {
     MoviePipe fullPipe, smallPipe;
     std::string prefix;
-    std::vector<unsigned char> fullBuf, smallBuf;
+    std::vector<unsigned char> fullBuf, smallBuf, capBuf;
+    int fullW = 0, fullH = 0, smallW = 0, smallH = 0;
     int frames = 0;
     int fps = 30;
     int kbps = 1200;
@@ -623,6 +625,37 @@ struct GuiMovie {
     bool stopping = false;
     double lastCapture = -1.0;
 };
+
+// Bilinear resample of top-origin RGB24 frames.
+static void resizeRGBBilinear(const unsigned char* src, int sw, int sh, unsigned char* dst, int dw, int dh) {
+    for (int y = 0; y < dh; ++y) {
+        float fy = ((float)(y + 0.5f) * (float)sh / (float)dh) - 0.5f;
+        int y0 = (int)std::floor(fy);
+        float ty = fy - (float)y0;
+        if (y0 < 0) { y0 = 0; ty = 0.0f; }
+        if (y0 > sh - 1) y0 = sh - 1;
+        int y1 = (y0 + 1 < sh) ? y0 + 1 : y0;
+        for (int x = 0; x < dw; ++x) {
+            float fx = ((float)(x + 0.5f) * (float)sw / (float)dw) - 0.5f;
+            int x0 = (int)std::floor(fx);
+            float tx = fx - (float)x0;
+            if (x0 < 0) { x0 = 0; tx = 0.0f; }
+            if (x0 > sw - 1) x0 = sw - 1;
+            int x1 = (x0 + 1 < sw) ? x0 + 1 : x0;
+            float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+            float w01 = (1.0f - tx) * ty, w11 = tx * ty;
+            const unsigned char* p00 = src + ((size_t)y0 * sw + x0) * 3;
+            const unsigned char* p10 = src + ((size_t)y0 * sw + x1) * 3;
+            const unsigned char* p01 = src + ((size_t)y1 * sw + x0) * 3;
+            const unsigned char* p11 = src + ((size_t)y1 * sw + x1) * 3;
+            unsigned char* o = dst + ((size_t)y * dw + x) * 3;
+            for (int c = 0; c < 3; ++c) {
+                float v = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+                o[c] = (unsigned char)(v + 0.5f);
+            }
+        }
+    }
+}
 
 // Movie output folder: "movies" next to the exe (falls back to the current folder).
 static std::string guiMovieDir() {
@@ -638,12 +671,21 @@ static std::string guiMovieDir() {
 }
 
 static void guiMovieWrite(GuiMovie& m, App& app) {
+    (void)app;
     if (!m.pipeOk) return;
-    if (!rendererRenderOffscreen(1920, 1080, app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), app.cam, app.rs, m.fullBuf.data())) {
-        m.pipeOk = false; return;
+    int cw = g_w, ch = g_h;
+    if (cw < 2 || ch < 2) return;
+    // Read the window back buffer as just rendered (window pixels, top-origin).
+    if (cw == m.fullW && ch == m.fullH) {
+        if (!rendererReadPixels(m.fullW, m.fullH, m.fullBuf.data())) { m.pipeOk = false; return; }
+    } else {
+        // Window resized during recording: resample to the starting resolution.
+        m.capBuf.resize((size_t)cw * (size_t)ch * 3);
+        if (!rendererReadPixels(cw, ch, m.capBuf.data())) { m.pipeOk = false; return; }
+        resizeRGBBilinear(m.capBuf.data(), cw, ch, m.fullBuf.data(), m.fullW, m.fullH);
     }
     if (!m.fullPipe.write(m.fullBuf.data(), m.fullBuf.size())) { m.pipeOk = false; return; }
-    downscaleRGB(m.fullBuf.data(), 1920, 1080, m.smallBuf.data(), 640, 360);
+    resizeRGBBilinear(m.fullBuf.data(), m.fullW, m.fullH, m.smallBuf.data(), m.smallW, m.smallH);
     if (!m.smallPipe.write(m.smallBuf.data(), m.smallBuf.size())) { m.pipeOk = false; return; }
     ++m.frames;
 }
@@ -665,10 +707,16 @@ bool appMovieStart(App& app) {
     std::string prefix = dir + "\\" + name;
     GuiMovie* m = new GuiMovie();
     m->prefix = prefix;
-    m->fullBuf.resize((size_t)1920 * 1080 * 3);
-    m->smallBuf.resize((size_t)640 * 360 * 3);
-    if (!m->fullPipe.open(ffmpeg, m->prefix + "_full.mp4", 1920, 1080, m->fps, false, 0) ||
-        !m->smallPipe.open(ffmpeg, m->prefix + "_small.mp4", 640, 360, m->fps, true, m->kbps)) {
+    // Full movie uses the window size as rendered (even dimensions for H.264).
+    m->fullW = std::max(2, g_w & ~1);
+    m->fullH = std::max(2, g_h & ~1);
+    m->smallW = 640;
+    int sh = (int)llround(640.0 * (double)m->fullH / (double)m->fullW);
+    m->smallH = std::max(2, sh & ~1);
+    m->fullBuf.resize((size_t)m->fullW * (size_t)m->fullH * 3);
+    m->smallBuf.resize((size_t)m->smallW * (size_t)m->smallH * 3);
+    if (!m->fullPipe.open(ffmpeg, m->prefix + "_full.mp4", m->fullW, m->fullH, m->fps, false, 0) ||
+        !m->smallPipe.open(ffmpeg, m->prefix + "_small.mp4", m->smallW, m->smallH, m->fps, true, m->kbps)) {
         m->fullPipe.close();
         m->smallPipe.close();
         delete m;
@@ -745,12 +793,13 @@ bool appMoviePollFinish(App& app) {
     char report[768];
     snprintf(report, sizeof(report),
              "movie prefix: %s\r\n"
-             "source: GUI recording (3D view, no UI panel)\r\n"
+             "source: GUI recording (window as rendered)\r\n"
              "scenario=%d particles=%d frames=%d fps=%d duration=%.2f s\r\n"
-             "full : %s  1920x1080  %.2f MB  ffmpeg exit %d\r\n"
-             "small: %s  640x360  target bitrate %d kbps  %.2f MB  ffmpeg exit %d\r\n",
+             "full : %s  %dx%d  %.2f MB  ffmpeg exit %d\r\n"
+             "small: %s  %dx%d  target bitrate %d kbps  %.2f MB  ffmpeg exit %d\r\n",
              m->prefix.c_str(), app.params.scenario, app.st.count, m->frames, m->fps, duration,
-             fullPath.c_str(), fullMB, fullCode, smallPath.c_str(), m->kbps, smallMB, smallCode);
+             fullPath.c_str(), m->fullW, m->fullH, fullMB, fullCode,
+             smallPath.c_str(), m->smallW, m->smallH, m->kbps, smallMB, smallCode);
     std::string reportPath = m->prefix + "_movie.txt";
     FILE* f = fopen(reportPath.c_str(), "wb");
     if (f) { fwrite(report, 1, strlen(report), f); fclose(f); }
@@ -1010,8 +1059,7 @@ static int runGui(HINSTANCE hInst) {
             rp.radiusScale = app.radiusScale;
             rp.vRef = app.init.vRef;
             app.sim.packRender(rp);
-            if (app.movieRec) appMovieCapture(app);
-            else if (app.movieData) appMoviePollFinish(app);
+            if (app.movieData && !app.movieRec) appMoviePollFinish(app);
             rendererDraw(app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), g_w, g_h, app.cam, app.rs);
         } else {
             rendererDraw(nullptr, nullptr, 0, g_w, g_h, app.cam, app.rs);
@@ -1019,6 +1067,8 @@ static int runGui(HINSTANCE hInst) {
 
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        // Record the finished window image (3D view + UI) before it is shown.
+        if (app.movieRec) appMovieCapture(app);
         SwapBuffers(g_hdc);
 
         double tNow = nowSeconds();

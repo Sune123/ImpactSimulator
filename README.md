@@ -131,9 +131,9 @@ Numbers from `--headless` runs on the dev machine (GTX 1080, 200k particles unle
 | Regional momentum (same run) | x-momentum conserved; z transfers to the fixed base |
 | Isolated test (gravity off, fixed boundary off, cold target) | Momentum conserved to 1e-6; energy within +3.4% (cold-curve / surface) |
 | Strength off / CFL x 1/4 / equal h / AV beta = 0 tests | Shock heating split unchanged within a few %, confirming the earlier 30% "loss" was the misplaced fixed boundary (fixed) |
-| Moon-Earth, 950 steps, theta 0.55 (t ~ 850 s) | KE 4.44e30 -> 5.7e30 J, IE 6.44e31 -> 6.37e31 J, total drift ~3% of |E_tot| (~90% of impact energy, due to Barnes-Hut force error accumulating over 850 s) |
+| Moon-Earth, 950 steps, theta 0.55 (t ~ 1077 s) | KE 4.44e30 -> 3.15e30 J, IE 6.41e31 -> 6.58e31 J, total drift 0.083% of |E_tot| (~3% of impact energy). Deep interior stays at 300 K before impact (no artificial core heating) |
 | Determinism | Two identical 120-step runs agree to ~1e-6 |
-| Performance | ~12 ms/step regional 200k, ~26 ms/step global 200k, init ~0.12 s |
+| Performance | ~12 ms/step regional 200k, ~130 ms/step global 200k (Balanced gravity), init ~0.2 s |
 | Headless stability | All 4 presets run; no NaN/Inf; max T ~ 100k-340k K, max P ~ 0.1-1 TPa in strong shocks |
 
 Example: `--headless 0 300 200000 report.txt` reproduces the Chicxulub numbers above.
@@ -191,16 +191,17 @@ Optional `[cutYaw] [cutTilt] [cutOffsetKm]` set the cut plane when `viewMode = 1
 
 ### Record from the app
 
-The Playback section has a **Record movie** button. While it runs, the app records the 3D view at 30 fps
-in real time, including camera moves and cut plane changes. Press **Stop recording** to finish; encoding
-continues in the background and the status line shows the saved files. Output goes to `movies\` next to the
-exe (`build\movies\` in the source tree):
+The Playback section has a **Record movie** button. While it runs, the app records the window exactly as
+rendered at 30 fps in real time: your camera angle, zoom, cut plane, color mode and the UI panel. Press
+**Stop recording** to finish; encoding continues in the background and the status line shows the saved
+files. Output goes to `movies\` next to the exe (`build\movies\` in the source tree):
 
-- `<timestamp>_full.mp4` - 1920x1080, quality CRF 18.
-- `<timestamp>_small.mp4` - 640x360, about 1200 kbps (about 9 MB per minute, for mailing).
+- `<timestamp>_full.mp4` - the window size at the moment recording starts, quality CRF 18.
+- `<timestamp>_small.mp4` - 640 px wide (same aspect ratio), about 1200 kbps (about 9 MB per minute, for mailing).
 - `<timestamp>_movie.txt` - frame count, duration and file sizes.
 
-The UI panel itself is not recorded; use `--movie` for exact step-by-step frames.
+The `--movie` command line mode is separate: it renders an offscreen 1920x1080 view without the panel, one
+frame per simulation step.
 
 ## Source layout
 

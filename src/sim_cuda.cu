@@ -430,9 +430,11 @@ __global__ void kickDriftKernel(Particle* p, int N, const float* dtDev) {
 // ---------------------------------------------------------------------------
 // Self-gravity: dense-level Barnes-Hut (levels 0..depth, 8^l cells at level l)
 // ---------------------------------------------------------------------------
-__global__ void gravityBuildKernel(const Particle* p, int N, const GravityParams* gp, float* gmass, float* gcx, float* gcy, float* gcz) {
+// Cell data is one float4 per tree cell: {mass, sum(m*x), sum(m*y), sum(m*z)}.
+__global__ void gravityBuildKernel(const Particle* p, int N, const GravityParams* gp, float* gdata) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
+    float4* gd = (float4*)gdata;
     const Particle& pi = p[i];
     float fx = (pi.x - gp->rootMinX) * gp->invRootSize;
     float fy = (pi.y - gp->rootMinY) * gp->invRootSize;
@@ -446,48 +448,47 @@ __global__ void gravityBuildKernel(const Particle* p, int N, const GravityParams
         if (iy < 0) iy = 0; if (iy >= n) iy = n - 1;
         if (iz < 0) iz = 0; if (iz >= n) iz = n - 1;
         int idx = gp->offset[l] + ix + n * (iy + n * iz);
-        atomicAdd(&gmass[idx], m);
-        atomicAdd(&gcx[idx], m * pi.x);
-        atomicAdd(&gcy[idx], m * pi.y);
-        atomicAdd(&gcz[idx], m * pi.z);
+        atomicAdd(&gd[idx].x, m);
+        atomicAdd(&gd[idx].y, m * pi.x);
+        atomicAdd(&gd[idx].z, m * pi.y);
+        atomicAdd(&gd[idx].w, m * pi.z);
     }
 }
 
 __device__ __forceinline__ float3 gravityWalk(const Particle& pi, const GravityParams& gp,
-                                              const float* gmass, const float* gcx, const float* gcy, const float* gcz,
-                                              float* phiOut) {
-    int stLev[64], stIdx[64];
+                                              const float4* gd, float* phiOut) {
+    // Stack entry: level in the top 8 bits, in-level cell index in the low 24 bits.
+    unsigned int st[64];
     int sp = 0;
-    stLev[sp] = 0; stIdx[sp] = 0; ++sp;
+    st[sp++] = 0u;
     float ax = 0.0f, ay = 0.0f, az = 0.0f, phi = 0.0f;
     const float eps2 = gp.eps * gp.eps;
     const int depth = gp.depth;
-    const float theta = gp.theta;
+    const float theta2 = gp.theta * gp.theta;
     while (sp > 0) {
-        --sp;
-        int lev = stLev[sp];
-        int mIn = stIdx[sp];
+        unsigned int e = st[--sp];
+        int lev = (int)(e >> 24);
+        int mIn = (int)(e & 0x00FFFFFFu);
         int idx = gp.offset[lev] + mIn;
-        float mass = gmass[idx];
+        float4 cell = gd[idx];
+        float mass = cell.x;
         if (mass == 0.0f) continue;
-        float inv = 1.0f / (float)(1 << lev);
         int n = 1 << lev;
-        int ix = mIn % n;
-        int t = mIn / n;
-        int iy = t % n;
-        int iz = t / n;
-        float cs = gp.rootSize * inv;
+        int ix = mIn & (n - 1);
+        int t = mIn >> lev;
+        int iy = t & (n - 1);
+        int iz = t >> lev;
+        float cs = gp.rootSize / (float)n;
         float cx = gp.rootMinX + (ix + 0.5f) * cs;
         float cy = gp.rootMinY + (iy + 0.5f) * cs;
         float cz = gp.rootMinZ + (iz + 0.5f) * cs;
         float dx = cx - pi.x, dy = cy - pi.y, dz = cz - pi.z;
         float r2 = dx * dx + dy * dy + dz * dz + eps2;
-        float r = sqrtf(r2);
-        if (lev == depth || r > cs * theta) {
+        if (lev == depth || r2 * theta2 > cs * cs) {
             float invMass = 1.0f / mass;
-            float mx = gcx[idx] * invMass - pi.x;
-            float my = gcy[idx] * invMass - pi.y;
-            float mz = gcz[idx] * invMass - pi.z;
+            float mx = cell.y * invMass - pi.x;
+            float my = cell.z * invMass - pi.y;
+            float mz = cell.w * invMass - pi.z;
             float d2 = mx * mx + my * my + mz * mz + eps2;
             float d = sqrtf(d2);
             float f = G_F * mass / (d2 * d);
@@ -495,23 +496,16 @@ __device__ __forceinline__ float3 gravityWalk(const Particle& pi, const GravityP
             phi -= G_F * mass / d;
         } else {
             int nl = lev + 1;
-            int n2 = 1 << nl;
-            int b = mIn * 2;
-            int ix0 = (b % n) * 2;
-            int t2 = b / n;
-            int iy0 = (t2 % n) * 2;
-            int iz0 = (t2 / n) * 2;
+            int n2 = n << 1;
             int base = gp.offset[nl];
+            int ix2 = ix << 1, iy2 = iy << 1, iz2 = iz << 1;
+            unsigned int stamp = ((unsigned int)nl << 24);
             for (int c = 0; c < 8; ++c) {
-                int jx = ix0 + (c & 1);
-                int jy = iy0 + ((c >> 1) & 1);
-                int jz = iz0 + ((c >> 2) & 1);
-                int cidx = base + jx + n2 * (jy + n2 * jz);
-                if (gmass[cidx] != 0.0f && sp < 62) {
-                    stLev[sp] = nl;
-                    stIdx[sp] = jx + n2 * (jy + n2 * jz);
-                    ++sp;
-                }
+                int jx = ix2 + (c & 1);
+                int jy = iy2 + ((c >> 1) & 1);
+                int jz = iz2 + ((c >> 2) & 1);
+                int m2 = jx + n2 * (jy + n2 * jz);
+                if (gd[base + m2].x != 0.0f && sp < 62) st[sp++] = stamp | (unsigned int)m2;
             }
         }
     }
@@ -519,14 +513,13 @@ __device__ __forceinline__ float3 gravityWalk(const Particle& pi, const GravityP
     return make_float3(ax, ay, az);
 }
 
-__global__ void gravityKernel(Particle* p, int N, const GravityParams* gp,
-                              const float* gmass, const float* gcx, const float* gcy, const float* gcz) {
+__global__ void gravityKernel(Particle* p, int N, const GravityParams* gp, const float* gdata) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
     Particle pi = p[i];
     float phiSelf = 0.0f;
     float3 g = make_float3(0.0f, 0.0f, 0.0f);
-    if (gp->doTree) g = gravityWalk(pi, *gp, gmass, gcx, gcy, gcz, &phiSelf);
+    if (gp->doTree) g = gravityWalk(pi, *gp, (const float4*)gdata, &phiSelf);
     float phiCent = 0.0f;
     if (gp->GMcentral > 0.0f) {
         float dx = pi.x - gp->cx, dy = pi.y - gp->cy, dz = pi.z - gp->cz;
@@ -748,10 +741,7 @@ struct Sim::Impl {
     float* d_bbox = nullptr;
     Grid* d_grid = nullptr;
     GravityParams gp;
-    float* d_gmass = nullptr;
-    float* d_gcx = nullptr;
-    float* d_gcy = nullptr;
-    float* d_gcz = nullptr;
+    float* d_gdata = nullptr; // 4 floats per tree cell
     DevStats* d_stats = nullptr;
     float* d_dt = nullptr;
     double* d_time = nullptr;
@@ -785,10 +775,7 @@ void Sim::shutdown() {
     if (im->d_cursor) cudaFree(im->d_cursor);
     if (im->d_bbox) cudaFree(im->d_bbox);
     if (im->d_grid) cudaFree(im->d_grid);
-    if (im->d_gmass) cudaFree(im->d_gmass);
-    if (im->d_gcx) cudaFree(im->d_gcx);
-    if (im->d_gcy) cudaFree(im->d_gcy);
-    if (im->d_gcz) cudaFree(im->d_gcz);
+    if (im->d_gdata) cudaFree(im->d_gdata);
     if (im->d_stats) cudaFree(im->d_stats);
     if (im->d_dt) cudaFree(im->d_dt);
     if (im->d_time) cudaFree(im->d_time);
@@ -868,10 +855,7 @@ bool Sim::init(const SimInitData& init, int gravityAccuracy, std::string& err) {
     CUDA_CHECK(cudaMalloc(&im->d_cursor, sizeof(int) * MAX_CELLS));
     CUDA_CHECK(cudaMalloc(&im->d_bbox, sizeof(float) * 6));
     CUDA_CHECK(cudaMalloc(&im->d_grid, sizeof(Grid)));
-    CUDA_CHECK(cudaMalloc(&im->d_gmass, sizeof(float) * im->gravAllocCells));
-    CUDA_CHECK(cudaMalloc(&im->d_gcx, sizeof(float) * im->gravAllocCells));
-    CUDA_CHECK(cudaMalloc(&im->d_gcy, sizeof(float) * im->gravAllocCells));
-    CUDA_CHECK(cudaMalloc(&im->d_gcz, sizeof(float) * im->gravAllocCells));
+    CUDA_CHECK(cudaMalloc(&im->d_gdata, sizeof(float) * 4 * im->gravAllocCells));
     CUDA_CHECK(cudaMalloc(&im->d_stats, sizeof(DevStats)));
     CUDA_CHECK(cudaMalloc(&im->d_dt, sizeof(float)));
     CUDA_CHECK(cudaMalloc(&im->d_time, sizeof(double)));
@@ -918,12 +902,9 @@ bool Sim::init(const SimInitData& init, int gravityAccuracy, std::string& err) {
     countKernel<<<np, 256>>>(im->d_p, N, im->d_grid, im->d_counts);
     prefixKernel<<<1, 1024>>>(im->d_counts, im->d_starts, im->d_cursor, im->d_grid);
     scatterKernel<<<np, 256>>>(im->d_p, N, im->d_grid, im->d_cursor, im->d_sorted);
-    cudaMemsetAsync(im->d_gmass, 0, gbytes);
-    cudaMemsetAsync(im->d_gcx, 0, gbytes);
-    cudaMemsetAsync(im->d_gcy, 0, gbytes);
-    cudaMemsetAsync(im->d_gcz, 0, gbytes);
-    gravityBuildKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gmass, im->d_gcx, im->d_gcy, im->d_gcz);
-    gravityKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gmass, im->d_gcx, im->d_gcy, im->d_gcz);
+    cudaMemsetAsync(im->d_gdata, 0, 4 * gbytes);
+    gravityBuildKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gdata);
+    gravityKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gdata);
     densityKernel<<<np, 256>>>(im->d_p, im->d_sorted, im->d_starts, im->d_counts, im->d_grid, N);
     cudaMemsetAsync(im->d_dt, 0, sizeof(float));
     forceKernel<<<np, 256>>>(im->d_p, im->d_sorted, im->d_starts, im->d_counts, im->d_grid, N, im->d_dt);
@@ -955,13 +936,10 @@ void Sim::step(int nSteps) {
         prefixKernel<<<1, 1024>>>(im->d_counts, im->d_starts, im->d_cursor, im->d_grid);
         scatterKernel<<<np, 256>>>(im->d_p, N, im->d_grid, im->d_cursor, im->d_sorted);
         if (im->globalMode) {
-            cudaMemsetAsync(im->d_gmass, 0, bytes);
-            cudaMemsetAsync(im->d_gcx, 0, bytes);
-            cudaMemsetAsync(im->d_gcy, 0, bytes);
-            cudaMemsetAsync(im->d_gcz, 0, bytes);
-            gravityBuildKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gmass, im->d_gcx, im->d_gcy, im->d_gcz);
+            cudaMemsetAsync(im->d_gdata, 0, 4 * bytes);
+            gravityBuildKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gdata);
         }
-        gravityKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gmass, im->d_gcx, im->d_gcy, im->d_gcz);
+        gravityKernel<<<np, 256>>>(im->d_p, N, dgp, im->d_gdata);
         densityKernel<<<np, 256>>>(im->d_p, im->d_sorted, im->d_starts, im->d_counts, im->d_grid, N);
         forceKernel<<<np, 256>>>(im->d_p, im->d_sorted, im->d_starts, im->d_counts, im->d_grid, N, im->d_dt);
         cudaMemsetAsync(im->d_dt, 0x7f, sizeof(float));
