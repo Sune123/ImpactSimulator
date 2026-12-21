@@ -278,7 +278,7 @@ void appApplyPreset(App& app, int idx, bool rebuild) {
     if (idx != app.presetIndex || count < 0) count = 200000;
     (void)acc;
     loadPresetIntoParams(idx, app.params);
-    if (count >= 30000 && count <= 800000) app.params.particleCount = count;
+    if (count >= 30000 && count <= 10000000) app.params.particleCount = count;
     app.colorMode = 0;
     app.viewMode = 0;
     app.cutYawDeg = 0.0f;

@@ -1,7 +1,7 @@
 # Impact Simulator (CUDA)
 
 A 3D GPU particle simulator for large meteor / planet impacts, written in C++17 + CUDA + OpenGL 3.3.
-It models shock compression, heating, strength and self-gravity of up to 600,000 SPH particles, and shows
+It models shock compression, heating, strength and self-gravity of up to 10,000,000 SPH particles, and shows
 the event either from space or as an interactive cross-section.
 
 ![Chicxulub cross-section](shots/chicx_ui_cut.png)
@@ -55,7 +55,7 @@ Controls:
 | Arrow keys | Orbit camera |
 | Home | Reset camera |
 | Space | Play / pause |
-| UI panel | Preset, object sizes (impactor radius and target block width in impactor radii; or Moon radius and Earth radius in the Moon-Earth preset), impact speed/angle/material, target material, particle count (50k-600k), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
+| UI panel | Preset, object sizes (impactor radius and target block width in impactor radii; or Moon radius and Earth radius in the Moon-Earth preset), impact speed/angle/material, target material, particle count (50k-10M), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
 
 Views:
 

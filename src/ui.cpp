@@ -131,7 +131,7 @@ void drawUI(App& app) {
     ImGui::SeparatorText("Model");
     int nPart = app.params.particleCount;
     int minP = global ? 30000 : 50000;
-    if (ImGui::SliderInt("Particles", &nPart, minP, 600000, "%d")) app.params.particleCount = nPart;
+    if (ImGui::SliderInt("Particles", &nPart, minP, 10000000, "%d")) app.params.particleCount = nPart;
     static const char* gravNames[3] = {"Fast (theta 0.70, d7)", "Balanced (theta 0.55, d8)", "Accurate (theta 0.40, d8)"};
     ImGui::SetNextItemWidth(250);
     ImGui::Combo("Self-gravity", &app.params.gravityAccuracy, gravNames, 3);

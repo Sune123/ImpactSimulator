@@ -19,7 +19,7 @@
 #define AV_BETA 2.0f
 #define CFL_FACTOR 0.30f
 static const double G_CONST = 6.67408e-11;
-static const int MAX_CELLS_DIM = 64;
+static const int MAX_CELLS_DIM = 256;
 static const int MAX_CELLS = MAX_CELLS_DIM * MAX_CELLS_DIM * MAX_CELLS_DIM;
 static const int MAX_GRAV_DEPTH = 8;
 static const int GRAV_CELLS = 19173961; // sum_{l=0..8} 8^l

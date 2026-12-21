@@ -280,7 +280,7 @@ static bool buildRegional(const SimParams& p, SimInitData& out, char* err, int e
     if (!(ratio >= 10.0f && ratio <= 60.0f)) ratio = 28.0f;
     float W = ratio * R;
     float D = W * (10.0f / 28.0f);
-    int N = std::max(20000, std::min(p.particleCount, 800000));
+    int N = std::max(20000, std::min(p.particleCount, 10000000));
 
     const MatParams& mt = mats[tgtMat];
     float rhoT = mt.rho0;
@@ -401,7 +401,7 @@ static bool buildRegional(const SimParams& p, SimInitData& out, char* err, int e
 static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err, int errLen) {
     (void)err; (void)errLen;
     const MatParams* mats = getMaterials();
-    int N = std::max(30000, std::min(p.particleCount, 800000));
+    int N = std::max(30000, std::min(p.particleCount, 10000000));
     double Re = p.earthRadius;
     if (!(Re >= 4.0e6 && Re <= 1.0e7)) Re = R_EARTH;
     double Rm = p.impactorRadius;
