@@ -55,7 +55,7 @@ Controls:
 | Arrow keys | Orbit camera |
 | Home | Reset camera |
 | Space | Play / pause |
-| UI panel | Preset, impactor radius/speed/angle/material, target material, particle count (50k-600k), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
+| UI panel | Preset, object sizes (impactor radius and target block width in impactor radii; or Moon radius and Earth radius in the Moon-Earth preset), impact speed/angle/material, target material, particle count (50k-600k), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
 
 Views:
 
@@ -188,6 +188,19 @@ build\ImpactSimulator.exe --movie 3 950 0 movies\moon_into_earth 200000 0 30 1
 ```
 
 Optional `[cutYaw] [cutTilt] [cutOffsetKm]` set the cut plane when `viewMode = 1` (cross-section).
+
+### Record from the app
+
+The Playback section has a **Record movie** button. While it runs, the app records the 3D view at 30 fps
+in real time, including camera moves and cut plane changes. Press **Stop recording** to finish; encoding
+continues in the background and the status line shows the saved files. Output goes to `movies\` next to the
+exe (`build\movies\` in the source tree):
+
+- `<timestamp>_full.mp4` - 1920x1080, quality CRF 18.
+- `<timestamp>_small.mp4` - 640x360, about 1200 kbps (about 9 MB per minute, for mailing).
+- `<timestamp>_movie.txt` - frame count, duration and file sizes.
+
+The UI panel itself is not recorded; use `--movie` for exact step-by-step frames.
 
 ## Source layout
 

@@ -66,6 +66,8 @@ void loadPresetIntoParams(int presetIdx, SimParams& p) {
     const PresetDef& d = getPresets()[presetIdx];
     p.scenario = d.scenario;
     p.impactorRadius = d.radius;
+    p.earthRadius = (float)R_EARTH;
+    p.targetWidthR = 28.0f;
     p.impactorMat = d.impMat;
     p.targetMat = d.tgtMat;
     p.impactSpeed = d.speed;
@@ -206,8 +208,10 @@ static bool buildRegional(const SimParams& p, SimInitData& out, char* err, int e
     if (tgtMat < 0 || tgtMat >= MAT_COUNT || tgtMat == MAT_EARTH || tgtMat == MAT_MOON) tgtMat = MAT_GRANITE;
 
     float R = p.impactorRadius;
-    float W = 28.0f * R;
-    float D = 10.0f * R;
+    float ratio = p.targetWidthR;
+    if (!(ratio >= 10.0f && ratio <= 60.0f)) ratio = 28.0f;
+    float W = ratio * R;
+    float D = W * (10.0f / 28.0f);
     int N = std::max(20000, std::min(p.particleCount, 800000));
 
     const MatParams& mt = mats[tgtMat];
@@ -330,6 +334,12 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     (void)err; (void)errLen;
     const MatParams* mats = getMaterials();
     int N = std::max(30000, std::min(p.particleCount, 800000));
+    double Re = p.earthRadius;
+    if (!(Re >= 4.0e6 && Re <= 1.0e7)) Re = R_EARTH;
+    double Rm = p.impactorRadius;
+    if (!(Rm >= 5.0e5 && Rm <= 3.5e6)) Rm = R_MOON;
+    double massE = (double)mats[MAT_EARTH].rho0 * 4.0 / 3.0 * PI_D * Re * Re * Re;
+    double massM = (double)mats[MAT_MOON].rho0 * 4.0 / 3.0 * PI_D * Rm * Rm * Rm;
     int NEreq = (int)(0.82f * N);
     int NMreq = N - NEreq;
     if (NMreq < 4000) NMreq = 4000;
@@ -345,7 +355,7 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     // Earth
     SphereSpec e;
     e.cx = 0; e.cy = 0; e.cz = 0; e.vx = 0; e.vy = 0; e.vz = 0;
-    e.R = (float)R_EARTH;
+    e.R = (float)Re;
     e.rho0 = mats[MAT_EARTH].rho0;
     e.mat = MAT_EARTH;
     e.Nreq = NEreq;
@@ -355,8 +365,8 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     int NE = addSphere(e, out);
 
     // Moon: position so the impact angle at contact equals theta
-    double L = R_EARTH + R_MOON + 0.8 * R_MOON;
-    double b = (R_EARTH + R_MOON) * sin(theta);
+    double L = Re + Rm + 0.8 * Rm;
+    double b = (Re + Rm) * sin(theta);
     double D0 = sqrt(std::max(0.0, L * L - b * b));
     double dvx = -sin(theta), dvz = -cos(theta);
     double perpx = -cos(theta), perpz = sin(theta);
@@ -366,7 +376,7 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     SphereSpec m;
     m.cx = (float)x0; m.cy = 0.0f; m.cz = (float)z0;
     m.vx = (float)(p.impactSpeed * dvx); m.vy = 0.0f; m.vz = (float)(p.impactSpeed * dvz);
-    m.R = (float)R_MOON;
+    m.R = (float)Rm;
     m.rho0 = mats[MAT_MOON].rho0;
     m.mat = MAT_MOON;
     m.Nreq = NMreq;
@@ -378,20 +388,20 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     out.globalMode = true;
     out.centralMass = 0.0; // global mode: only self-gravity
     out.centralZ = 0.0;
-    out.planetRadius = R_EARTH;
-    out.planetMass = M_EARTH;
+    out.planetRadius = Re;
+    out.planetMass = massE;
     out.blockW = 0.0f; out.blockD = 0.0f;
-    out.surfaceZ = (float)R_EARTH;
-    out.domainCenter[0] = 0.0f; out.domainCenter[1] = 0.0f; out.domainCenter[2] = 0.12f * (float)R_EARTH;
-    out.domainRadius = 1.85f * (float)R_EARTH;
-    out.camTarget[0] = 0.0f; out.camTarget[1] = 0.0f; out.camTarget[2] = 0.30f * (float)R_EARTH;
-    out.camDistance = 4.2f * (float)R_EARTH;
+    out.surfaceZ = (float)Re;
+    out.domainCenter[0] = 0.0f; out.domainCenter[1] = 0.0f; out.domainCenter[2] = 0.12f * (float)Re;
+    out.domainRadius = (float)std::max(1.85 * Re, L + Rm);
+    out.camTarget[0] = 0.0f; out.camTarget[1] = 0.0f; out.camTarget[2] = 0.30f * (float)Re;
+    out.camDistance = 2.27f * out.domainRadius;
     out.camAzimuthDeg = 58.0f;
     out.camElevationDeg = 14.0f;
     out.vRef = std::max(30000.0f, 1.35f * p.impactSpeed);
-    out.impactorMass = M_MOON;
+    out.impactorMass = massM;
     out.impactorSpeed = p.impactSpeed;
-    out.targetMass = (double)M_EARTH;
+    out.targetMass = massE;
     (void)NE; (void)NM;
     return true;
 }

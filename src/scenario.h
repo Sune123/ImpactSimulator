@@ -14,7 +14,9 @@ enum ScenarioType {
 struct SimParams {
     int scenario;
     int particleCount;      // requested total particle count
-    float impactorRadius;   // [m]
+    float impactorRadius;   // [m] (regional impactor or Moon radius)
+    float earthRadius;      // [m] target planet radius (Moon-Earth global)
+    float targetWidthR;     // target block width in impactor radii (regional)
     int impactorMat;        // MatId
     int targetMat;          // MatId (regional scenarios only)
     float impactSpeed;      // [m/s]

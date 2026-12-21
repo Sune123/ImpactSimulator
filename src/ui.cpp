@@ -94,11 +94,23 @@ void drawUI(App& app) {
         if (ImGui::SliderFloat("Impactor radius", &rKm, 0.005f, 30.0f, "%.3f km", ImGuiSliderFlags_Logarithmic)) {
             app.params.impactorRadius = rKm * 1000.0f;
         }
+        float ratio = app.params.targetWidthR;
+        if (ImGui::SliderFloat("Target block width", &ratio, 10.0f, 60.0f, "%.0f x impactor R")) {
+            app.params.targetWidthR = ratio;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Width of the target block in impactor radii.\nThe block depth grows with it. Press Build / Reset to apply.");
     } else {
-        ImGui::BeginDisabled();
-        float rKm = app.params.impactorRadius / 1000.0f;
-        ImGui::SliderFloat("Impactor radius", &rKm, 1000.0f, 3000.0f, "%.1f km");
-        ImGui::EndDisabled();
+        float moonKm = app.params.impactorRadius / 1000.0f;
+        if (ImGui::SliderFloat("Moon radius", &moonKm, 500.0f, 3500.0f, "%.0f km")) {
+            app.params.impactorRadius = moonKm * 1000.0f;
+        }
+        float earthKm = app.params.earthRadius / 1000.0f;
+        if (ImGui::SliderFloat("Earth radius", &earthKm, 4000.0f, 10000.0f, "%.0f km")) {
+            app.params.earthRadius = earthKm * 1000.0f;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Moon and Earth sizes can be set independently.\nDensity stays the same, so mass grows with size. Press Build / Reset to apply.");
+        float eR = std::max(app.params.earthRadius, 1.0f);
+        ImGui::Text("Moon / Earth radius ratio: %.3f", app.params.impactorRadius / eR);
     }
     float speedKm = app.params.impactSpeed / 1000.0f;
     if (ImGui::SliderFloat("Impact speed", &speedKm, 3.0f, 70.0f, "%.1f km/s")) {
@@ -144,6 +156,29 @@ void drawUI(App& app) {
     }
     ImGui::SameLine();
     ImGui::SliderInt("Steps per frame", &app.stepsPerFrame, 1, 8);
+    {
+        bool wasRec = app.movieRec;
+        bool finishing = appMovieFinishing(app);
+        char recLabel[96];
+        // "###movieRec" keeps the ImGui ID stable even when the label text changes every frame.
+        if (wasRec) {
+            int frames = appMovieFrames(app);
+            snprintf(recLabel, sizeof(recLabel), "Stop recording (%d frames, %.1f s)###movieRec", frames, frames / 30.0);
+        } else if (finishing) {
+            snprintf(recLabel, sizeof(recLabel), "Finishing movie ...###movieRec");
+        } else {
+            snprintf(recLabel, sizeof(recLabel), "Record movie###movieRec");
+        }
+        if (wasRec) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.14f, 0.12f, 1.0f));
+        if (finishing) ImGui::BeginDisabled();
+        if (ImGui::Button(recLabel, ImVec2(-1, 26))) {
+            if (wasRec) appMovieStop(app);
+            else appMovieStart(app);
+        }
+        if (finishing) ImGui::EndDisabled();
+        if (wasRec) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Record the 3D view at 30 fps while it runs, including camera moves.\nWrites movies\\impact_<date>_<time>_full.mp4 (1920x1080) and a small _small.mp4 (640x360, about 9 MB per minute) next to the exe.\nPress Stop recording to finish and save the files.");
+    }
 
     // ---------------- Camera ----------------
     ImGui::SeparatorText("Camera");

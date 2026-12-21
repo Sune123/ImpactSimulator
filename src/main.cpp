@@ -97,18 +97,32 @@ struct MoviePipe {
         }
         return true;
     }
-    int close() {
-        int code = -1;
+    int lastExit = -1;
+    void closeStdin() {
         if (hStdin) { CloseHandle(hStdin); hStdin = nullptr; }
+    }
+    // Non-blocking check: returns true when ffmpeg has exited (exit code in lastExit).
+    bool isDone() {
+        if (!hProc) return true;
+        if (WaitForSingleObject(hProc, 0) == WAIT_TIMEOUT) return false;
+        DWORD c = 1;
+        GetExitCodeProcess(hProc, &c);
+        lastExit = (int)c;
+        CloseHandle(hProc);
+        hProc = nullptr;
+        return true;
+    }
+    int close() {
+        closeStdin();
         if (hProc) {
             WaitForSingleObject(hProc, 600000);
             DWORD c = 1;
             GetExitCodeProcess(hProc, &c);
-            code = (int)c;
+            lastExit = (int)c;
             CloseHandle(hProc);
             hProc = nullptr;
         }
-        return code;
+        return lastExit;
     }
 };
 
@@ -592,6 +606,164 @@ static long long fileSizeOf(const std::string& path) {
     return (long long)li.QuadPart;
 }
 
+// ---------------------------------------------------------------------------
+// GUI movie recording: "Record movie" button in the app panel.
+// Captures the 3D view at 30 fps in real time (what you see, including
+// camera moves) to movies\impact_<date>_<time>_full.mp4 (1920x1080) and
+// _small.mp4 (640x360, about 1200 kbps ~ 9 MB per minute).
+// ---------------------------------------------------------------------------
+struct GuiMovie {
+    MoviePipe fullPipe, smallPipe;
+    std::string prefix;
+    std::vector<unsigned char> fullBuf, smallBuf;
+    int frames = 0;
+    int fps = 30;
+    int kbps = 1200;
+    bool pipeOk = true;
+    bool stopping = false;
+    double lastCapture = -1.0;
+};
+
+// Movie output folder: "movies" next to the exe (falls back to the current folder).
+static std::string guiMovieDir() {
+    char exe[MAX_PATH] = "";
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string dir(exe);
+    size_t slash = dir.find_last_of("\\/");
+    if (slash != std::string::npos) dir.resize(slash);
+    std::string d = dir + "\\movies";
+    if (CreateDirectoryA(d.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) return d;
+    CreateDirectoryA("movies", nullptr);
+    return "movies";
+}
+
+static void guiMovieWrite(GuiMovie& m, App& app) {
+    if (!m.pipeOk) return;
+    if (!rendererRenderOffscreen(1920, 1080, app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), app.cam, app.rs, m.fullBuf.data())) {
+        m.pipeOk = false; return;
+    }
+    if (!m.fullPipe.write(m.fullBuf.data(), m.fullBuf.size())) { m.pipeOk = false; return; }
+    downscaleRGB(m.fullBuf.data(), 1920, 1080, m.smallBuf.data(), 640, 360);
+    if (!m.smallPipe.write(m.smallBuf.data(), m.smallBuf.size())) { m.pipeOk = false; return; }
+    ++m.frames;
+}
+
+bool appMovieStart(App& app) {
+    if (app.movieRec) return true;
+    if (!app.built) { appSetStatus(app, true, "Build a simulation before recording."); return false; }
+    std::string ffmpeg = findFfmpeg();
+    if (ffmpeg.empty()) {
+        appSetStatus(app, true, "ffmpeg.exe not found. Put ffmpeg.exe next to the exe.");
+        return false;
+    }
+    std::string dir = guiMovieDir();
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char name[96];
+    snprintf(name, sizeof(name), "impact_%04d%02d%02d_%02d%02d%02d",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::string prefix = dir + "\\" + name;
+    GuiMovie* m = new GuiMovie();
+    m->prefix = prefix;
+    m->fullBuf.resize((size_t)1920 * 1080 * 3);
+    m->smallBuf.resize((size_t)640 * 360 * 3);
+    if (!m->fullPipe.open(ffmpeg, m->prefix + "_full.mp4", 1920, 1080, m->fps, false, 0) ||
+        !m->smallPipe.open(ffmpeg, m->prefix + "_small.mp4", 640, 360, m->fps, true, m->kbps)) {
+        m->fullPipe.close();
+        m->smallPipe.close();
+        delete m;
+        appSetStatus(app, true, "Could not start ffmpeg.");
+        return false;
+    }
+    appUpdateRenderSettings(app);
+    app.movieData = m;
+    app.movieRec = true;
+    appSetStatus(app, false, "Recording %d fps: %s\\%s_full.mp4 ...", m->fps, dir.c_str(), name);
+    return true;
+}
+
+int appMovieFrames(const App& app) {
+    const GuiMovie* m = (const GuiMovie*)app.movieData;
+    return m ? m->frames : 0;
+}
+
+bool appMovieFinishing(const App& app) {
+    const GuiMovie* m = (const GuiMovie*)app.movieData;
+    return m && m->stopping;
+}
+
+void appMovieCapture(App& app) {
+    GuiMovie* m = (GuiMovie*)app.movieData;
+    if (!m || !app.built) return;
+    double now = nowSeconds();
+    double step = 1.0 / (double)m->fps;
+    if (m->lastCapture < 0.0) {
+        m->lastCapture = now;
+        guiMovieWrite(*m, app);
+    } else {
+        int guard = 0;
+        while (now - m->lastCapture >= step && guard < 2) {
+            m->lastCapture += step;
+            guiMovieWrite(*m, app);
+            ++guard;
+        }
+        if (now - m->lastCapture > 0.5) m->lastCapture = now;
+    }
+    if (!m->pipeOk) {
+        appMovieStop(app);
+        m->fullPipe.closeStdin();
+        m->smallPipe.closeStdin();
+        appSetStatus(app, true, "Recording stopped: ffmpeg pipe failed.");
+    }
+}
+
+void appMovieStop(App& app) {
+    GuiMovie* m = (GuiMovie*)app.movieData;
+    app.movieRec = false;
+    if (!m || m->stopping) return;
+    // Close ffmpeg input and finish encoding in the background so the UI stays responsive.
+    m->stopping = true;
+    m->fullPipe.closeStdin();
+    m->smallPipe.closeStdin();
+    appSetStatus(app, false, "Finishing movie (%d frames, %.1f s) ...", m->frames, (double)m->frames / (double)m->fps);
+}
+
+// Called every frame while a stopped movie is being finalized. Returns true while still busy.
+bool appMoviePollFinish(App& app) {
+    GuiMovie* m = (GuiMovie*)app.movieData;
+    if (!m || !m->stopping) return false;
+    bool doneFull = m->fullPipe.isDone();
+    bool doneSmall = m->smallPipe.isDone();
+    if (!doneFull || !doneSmall) return true;
+    int fullCode = m->fullPipe.lastExit;
+    int smallCode = m->smallPipe.lastExit;
+    std::string fullPath = m->prefix + "_full.mp4";
+    std::string smallPath = m->prefix + "_small.mp4";
+    double duration = (double)m->frames / (double)m->fps;
+    double fullMB = fileSizeOf(fullPath) / 1048576.0;
+    double smallMB = fileSizeOf(smallPath) / 1048576.0;
+    char report[768];
+    snprintf(report, sizeof(report),
+             "movie prefix: %s\r\n"
+             "source: GUI recording (3D view, no UI panel)\r\n"
+             "scenario=%d particles=%d frames=%d fps=%d duration=%.2f s\r\n"
+             "full : %s  1920x1080  %.2f MB  ffmpeg exit %d\r\n"
+             "small: %s  640x360  target bitrate %d kbps  %.2f MB  ffmpeg exit %d\r\n",
+             m->prefix.c_str(), app.params.scenario, app.st.count, m->frames, m->fps, duration,
+             fullPath.c_str(), fullMB, fullCode, smallPath.c_str(), m->kbps, smallMB, smallCode);
+    std::string reportPath = m->prefix + "_movie.txt";
+    FILE* f = fopen(reportPath.c_str(), "wb");
+    if (f) { fwrite(report, 1, strlen(report), f); fclose(f); }
+    const char* base = m->prefix.c_str();
+    size_t slash = m->prefix.find_last_of("\\/");
+    if (slash != std::string::npos) base = m->prefix.c_str() + slash + 1;
+    appSetStatus(app, false, "Saved %s_full.mp4 (%.1f MB) and _small.mp4 (%.1f MB), %d frames (%.1f s).",
+                 base, fullMB, smallMB, m->frames, duration);
+    delete m;
+    app.movieData = nullptr;
+    return false;
+}
+
 static int runMovie(HINSTANCE hInst, const std::vector<std::string>& args) {
     int scenario = args.size() > 2 ? atoi(args[2].c_str()) : 0;
     int steps = args.size() > 3 ? atoi(args[3].c_str()) : 300;
@@ -838,6 +1010,8 @@ static int runGui(HINSTANCE hInst) {
             rp.radiusScale = app.radiusScale;
             rp.vRef = app.init.vRef;
             app.sim.packRender(rp);
+            if (app.movieRec) appMovieCapture(app);
+            else if (app.movieData) appMoviePollFinish(app);
             rendererDraw(app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), g_w, g_h, app.cam, app.rs);
         } else {
             rendererDraw(nullptr, nullptr, 0, g_w, g_h, app.cam, app.rs);
@@ -858,6 +1032,8 @@ static int runGui(HINSTANCE hInst) {
         lastTime = tNow;
     }
 
+    if (app.movieRec) appMovieStop(app);
+    while (appMoviePollFinish(app)) Sleep(50);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

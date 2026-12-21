@@ -11,6 +11,8 @@ struct App {
     SimStats st;
     bool built = false;
     bool playing = false;
+    bool movieRec = false;   // GUI movie recording active
+    void* movieData = nullptr;
     int stepsPerFrame = 1;
     int presetIndex = 0;
     int colorMode = 0;
@@ -35,6 +37,12 @@ bool appBuild(App& app);
 void appApplyPreset(App& app, int idx, bool rebuild);
 void appResetCamera(App& app);
 float appCutRangeKm(const App& app);
+bool appMovieStart(App& app);
+void appMovieStop(App& app);
+void appMovieCapture(App& app);
+int appMovieFrames(const App& app);
+bool appMoviePollFinish(App& app);
+bool appMovieFinishing(const App& app);
 void appUpdateRenderSettings(App& app);
 void appSetStatus(App& app, bool error, const char* fmt, ...);
 void drawUI(App& app);
