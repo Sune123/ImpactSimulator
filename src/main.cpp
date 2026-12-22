@@ -1059,6 +1059,11 @@ static int runGui(HINSTANCE hInst) {
         drawUI(app);
         appUpdateRenderSettings(app);
 
+        // Split view layout: 2 columns x 3 rows to the right of the UI panel.
+        const int splitX0 = (g_w > 520) ? 424 : 0;
+        const int splitCols = 2, splitRows = 3;
+        const int splitW = (g_w - splitX0) / splitCols;
+        const int splitH = g_h / splitRows;
         if (app.built) {
             if (app.playing) {
                 double ts = nowSeconds();
@@ -1069,15 +1074,47 @@ static int runGui(HINSTANCE hInst) {
             }
             app.sim.updateStats();
             app.st = app.sim.stats();
-            RenderParams rp;
-            rp.colorMode = app.colorMode;
-            rp.radiusScale = app.radiusScale;
-            rp.vRef = app.init.vRef;
-            app.sim.packRender(rp);
-            if (app.movieData && !app.movieRec) appMoviePollFinish(app);
-            rendererDraw(app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), g_w, g_h, app.cam, app.rs);
+            if (app.splitView) {
+                const float* posRad = app.sim.renderPosRad();
+                for (int m = 0; m < 6; ++m) {
+                    RenderParams rp;
+                    rp.colorMode = m;
+                    rp.radiusScale = app.radiusScale;
+                    rp.vRef = app.init.vRef;
+                    app.sim.packRender(rp);
+                    int cx = splitX0 + (m % splitCols) * splitW;
+                    int cy = g_h - ((m / splitCols) + 1) * splitH;
+                    rendererDrawSub(posRad, app.sim.renderColor(), app.sim.count(), cx, cy, splitW, splitH, app.cam, app.rs);
+                }
+            } else {
+                RenderParams rp;
+                rp.colorMode = app.colorMode;
+                rp.radiusScale = app.radiusScale;
+                rp.vRef = app.init.vRef;
+                app.sim.packRender(rp);
+                rendererDraw(app.sim.renderPosRad(), app.sim.renderColor(), app.sim.count(), g_w, g_h, app.cam, app.rs);
+            }
+        } else if (app.splitView) {
+            for (int m = 0; m < 6; ++m) {
+                int cx = splitX0 + (m % splitCols) * splitW;
+                int cy = g_h - ((m / splitCols) + 1) * splitH;
+                rendererDrawSub(nullptr, nullptr, 0, cx, cy, splitW, splitH, app.cam, app.rs);
+            }
         } else {
             rendererDraw(nullptr, nullptr, 0, g_w, g_h, app.cam, app.rs);
+        }
+        if (app.splitView) {
+            // Mode names over each viewport (same view and camera in all six).
+            static const char* splitNames[6] = {"Temperature", "Pressure", "Density", "Velocity", "Material", "Damage"};
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            for (int m = 0; m < 6; ++m) {
+                int x0 = splitX0 + (m % splitCols) * splitW;
+                int y0 = (m / splitCols) * splitH;
+                dl->AddRect(ImVec2((float)x0, (float)y0), ImVec2((float)(x0 + splitW - 1), (float)(y0 + splitH - 1)), IM_COL32(110, 130, 165, 110));
+                ImVec2 ts = ImGui::CalcTextSize(splitNames[m]);
+                dl->AddRectFilled(ImVec2((float)x0 + 8.0f, (float)y0 + 8.0f), ImVec2((float)x0 + 8.0f + ts.x + 14.0f, (float)y0 + 8.0f + ts.y + 7.0f), IM_COL32(0, 0, 0, 155), 4.0f);
+                dl->AddText(ImVec2((float)x0 + 15.0f, (float)y0 + 11.0f), IM_COL32(255, 255, 255, 255), splitNames[m]);
+            }
         }
 
         ImGui::Render();

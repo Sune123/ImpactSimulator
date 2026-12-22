@@ -55,7 +55,7 @@ Controls:
 | Arrow keys | Orbit camera |
 | Home | Reset camera |
 | Space | Play / pause |
-| UI panel | Preset, object sizes (impactor radius and target block width in impactor radii; or Moon radius and Earth radius in the Moon-Earth preset), impact speed/angle/material, target material, particle count (50k-10M), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
+| UI panel | Preset, object sizes (impactor radius and target block width in impactor radii; or Moon radius and Earth radius in the Moon-Earth preset), impact speed/angle/material, target material, particle count (50k-10M), self-gravity accuracy, Build/Reset, Play/Pause/Step, steps per frame, camera (Zoom in/out, Reset, Front/Side/Top, Auto-orbit), view mode, color mode, split 6 views (all color modes side by side with the same camera and cut plane), particle size, cut plane (X/Y/Z presets, yaw/tilt for any orientation, position, invert side, show plane outline) |
 
 Views:
 

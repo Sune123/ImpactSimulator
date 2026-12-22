@@ -41,6 +41,10 @@ static void drawLegend(App& app) {
     ImGui::SeparatorText("Color scale");
     char vref[64];
     fmtSI(app.init.vRef, "m/s", vref, sizeof(vref));
+    if (app.splitView) {
+        ImGui::TextWrapped("Split view: each panel shows the same view with one color mode: Temperature, Pressure, Density, Velocity, Material and Damage. Turn off Split 6 views to read the scale of one mode here.");
+        return;
+    }
     switch (app.colorMode) {
         case 0:
             ImGui::TextWrapped("Temperature from shock heating (approx.): dark red = 300 K, orange ~30,000 K, yellow-white up to 1,000,000 K.");
@@ -211,7 +215,11 @@ void drawUI(App& app) {
     ImGui::SameLine();
     ImGui::RadioButton("Cross-section", &app.viewMode, 1);
     static const char* colorNames[6] = {"Temperature", "Pressure", "Density", "Velocity", "Material", "Damage"};
+    ImGui::BeginDisabled(app.splitView);
     ImGui::Combo("Color mode", &app.colorMode, colorNames, 6);
+    ImGui::EndDisabled();
+    if (ImGui::Checkbox("Split 6 views", &app.splitView)) {}
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show 6 equal viewports with the same camera and cut plane,\none per color mode: Temperature, Pressure, Density, Velocity, Material, Damage.");
     if (ImGui::SliderFloat("Particle size", &app.radiusScale, 0.4f, 2.5f, "%.2fx")) {}
     if (app.viewMode == 1) {
         if (ImGui::Button("X plane", ImVec2(110, 24))) { app.cutYawDeg = 0.0f; app.cutTiltDeg = 0.0f; }
@@ -280,11 +288,15 @@ void drawUI(App& app) {
     ImGui::End();
     ImGui::PopStyleVar(3);
 
-    // ---------------- Overlay hints ----------------
+    // ---------------- Overlay hints (hidden in split view so the 6 panels stay clean) ----------------
+    if (app.splitView) return;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 10, 10), ImGuiCond_Always, ImVec2(1, 0));
     ImGui::SetNextWindowBgAlpha(0.55f);
     ImGui::Begin("##hud", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
-    ImGui::Text("%s  |  %s  |  %s", presets[app.presetIndex].name, colorNames[app.colorMode], app.viewMode == 0 ? "Space view" : "Cross-section");
+    if (app.splitView)
+        ImGui::Text("%s  |  Split 6 views: all color modes  |  %s", presets[app.presetIndex].name, app.viewMode == 0 ? "Space view" : "Cross-section");
+    else
+        ImGui::Text("%s  |  %s  |  %s", presets[app.presetIndex].name, colorNames[app.colorMode], app.viewMode == 0 ? "Space view" : "Cross-section");
     if (app.built) {
         double kmPerUnit = 1.0 / 1000.0;
         if (app.init.globalMode) ImGui::Text("Planet radius: %.0f km  |  Moon radius: %.0f km", app.init.planetRadius * kmPerUnit, (double)app.params.impactorRadius * kmPerUnit);

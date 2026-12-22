@@ -257,9 +257,11 @@ void rendererShutdown() {
     g_offFBO = g_offColor = g_offDepth = 0; g_offW = g_offH = 0;
 }
 
-void rendererDraw(const float* posRad, const float* color, int count, int vpW, int vpH, const Camera& cam, const RenderSettings& rs) {
+static void drawViewport(const float* posRad, const float* color, int count, int x, int y, int vpW, int vpH, const Camera& cam, const RenderSettings& rs) {
     if (vpW <= 0 || vpH <= 0) return;
-    glViewport(0, 0, vpW, vpH);
+    glViewport(x, y, vpW, vpH);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(x, y, vpW, vpH);
     glClearColor(0.004f, 0.005f, 0.012f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     CamBasis cb;
@@ -340,6 +342,15 @@ void rendererDraw(const float* posRad, const float* color, int count, int vpW, i
     }
     glBindVertexArray(0);
     glUseProgram(0);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+void rendererDraw(const float* posRad, const float* color, int count, int vpW, int vpH, const Camera& cam, const RenderSettings& rs) {
+    drawViewport(posRad, color, count, 0, 0, vpW, vpH, cam, rs);
+}
+
+void rendererDrawSub(const float* posRad, const float* color, int count, int x, int y, int w, int h, const Camera& cam, const RenderSettings& rs) {
+    drawViewport(posRad, color, count, x, y, w, h, cam, rs);
 }
 
 bool rendererRenderOffscreen(int w, int h, const float* posRad, const float* color, int count, const Camera& cam, const RenderSettings& rs, unsigned char* outRGB) {

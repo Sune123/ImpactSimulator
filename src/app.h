@@ -18,6 +18,7 @@ struct App {
     int presetIndex = 0;
     int colorMode = 0;
     int viewMode = 0;       // 0 = space view, 1 = cross-section
+    bool splitView = false; // show 6 equal viewports, one per color mode
     float cutYawDeg = 0.0f;   // cut plane normal azimuth (0 = +X, 90 = +Y)
     float cutTiltDeg = 0.0f;  // cut plane normal elevation (90 = +Z)
     bool cutInvert = false;

@@ -25,6 +25,8 @@ void computeCamera(const Camera& cam, int w, int h, CamBasis& cb);
 bool rendererInit(std::string& err);
 void rendererShutdown();
 void rendererDraw(const float* posRad, const float* color, int count, int vpW, int vpH, const Camera& cam, const RenderSettings& rs);
+// Draws into a sub-rectangle of the window (OpenGL pixels, origin bottom-left), with the same camera for every cell.
+void rendererDrawSub(const float* posRad, const float* color, int count, int x, int y, int w, int h, const Camera& cam, const RenderSettings& rs);
 // Reads back the current back buffer after rendering into an RGB byte buffer (w*h*3), origin bottom-left.
 bool rendererReadPixels(int w, int h, unsigned char* outRGB);
 // Renders one frame into an off-screen target at w x h and returns top-origin RGB (w*h*3).
