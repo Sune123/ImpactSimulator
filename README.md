@@ -80,7 +80,7 @@ max speed.
 | Chicxulub (10 km stony) | 10 km diameter granite asteroid, 20 km/s, 45 degrees, into granite. Regional block 140 x 140 x 50 km. |
 | Stony asteroid (1 km) | 1 km granite impactor, 20 km/s, 45 degrees. Regional block 14 x 14 x 5 km. |
 | Iron asteroid (100 m) | 100 m iron impactor, 20 km/s, 45 degrees into granite. Regional block 1.4 x 1.4 x 0.5 km. (In reality this size breaks up in the atmosphere; the sim treats it as a ground impact.) |
-| Moon into Earth | Moon (1737 km radius, mean lunar density) hits Earth (6371 km, mean density 5514 kg/m^3) at 11 km/s, 45 degrees. Global self-gravitating model with 200k particles, two material layers (Earth, Moon). |
+| Moon into Earth | Moon (1737 km radius, mean lunar density) hits Earth (6371 km) at 11 km/s, 45 degrees. Earth has an iron core (0.546 R, iron EOS) and a silicate mantle (granite EOS), with radial density, hydrostatic pressure and temperature profiles. Global self-gravitating model with 200k particles. |
 
 ## Physics model
 
@@ -96,9 +96,16 @@ max speed.
 
 ### Global mode (Moon into Earth)
 
-- Earth and Moon are filled with 200k particles in total, each with its own Tillotson material
-  (granite EOS parameters, mean densities 5514 and 3344 kg/m^3).
-- Initial internal energy is the self-gravitating hydrostatic profile of a uniform-density sphere.
+- Earth and Moon are filled with 200k particles in total. The Moon is a uniform silicate sphere (granite EOS
+  parameters, mean density 3344 kg/m^3).
+- Earth is layered like a simplified PREM: an iron core below 0.546 R (density 12800 kg/m^3 at the centre
+  falling to 11000 kg/m^3 at the core edge, temperature 6000 K falling to 4200 K, iron Tillotson EOS) and a
+  silicate mantle above (density 5500 kg/m^3 at the core edge falling to 3300 kg/m^3 at the surface,
+  temperature 4200 K falling to 300 K, granite EOS). Total Earth mass equals 5.972e24 kg (scaled with radius).
+- Each Earth particle gets its mass from the density profile. Internal energy `u` is solved from the Tillotson
+  EOS so the initial pressure equals the hydrostatic pressure integrated from the profile (about 360 GPa at
+  the centre, ~136 GPa at the core-mantle boundary). `u0` is offset so the displayed temperature
+  `300 + (u - u0)/cv` starts at the profile temperature: hot core, cooler mantle, 300 K surface.
 - Gravity is pure N-body self-gravity with a dense Barnes-Hut octree (`depth 8`, 19M cells, monopole
   expansion). Three accuracy presets: Fast (theta 0.70, depth 7), Balanced (theta 0.55, depth 8),
   Accurate (theta 0.40, depth 8). Softening = 0.5 * h_min.
@@ -107,8 +114,8 @@ max speed.
 
 ### Shared
 
-- **Equation of state:** Tillotson (granite, iron, basalt, ice; Earth/Moon use the granite parameters with
-  their mean densities). Expanded, condensed and mixed branches with the usual cold curve, plus vapor
+- **Equation of state:** Tillotson (granite, iron, basalt, ice; Earth mantle and Moon use the granite parameters
+  with reference densities 3300 and 3344 kg/m^3, Earth core uses iron). Expanded, condensed and mixed branches with the usual cold curve, plus vapor
   branch above `Ecv`. Pressure is clamped to `-min(Y, 1 MPa)` to avoid uncontrolled tensile instability.
 - **Strength / fracture:** Jaumann objective deviatoric stress rate, von Mises yield, thermal softening,
   damage growth under plastic strain; strength `Y = (1 - D) * min(Y0 + mu*P, Ymax) * thermal_factor`.
@@ -131,7 +138,7 @@ Numbers from `--headless` runs on the dev machine (GTX 1080, 200k particles unle
 | Regional momentum (same run) | x-momentum conserved; z transfers to the fixed base |
 | Isolated test (gravity off, fixed boundary off, cold target) | Momentum conserved to 1e-6; energy within +3.4% (cold-curve / surface) |
 | Strength off / CFL x 1/4 / equal h / AV beta = 0 tests | Shock heating split unchanged within a few %, confirming the earlier 30% "loss" was the misplaced fixed boundary (fixed) |
-| Moon-Earth, 950 steps, theta 0.55 (t ~ 1077 s) | KE 4.44e30 -> 3.15e30 J, IE 6.41e31 -> 6.58e31 J, total drift 0.083% of |E_tot| (~3% of impact energy). Deep interior stays at 300 K before impact (no artificial core heating) |
+| Moon-Earth, 950 steps, theta 0.55 (t ~ 1100 s) | KE 4.44e30 -> 3.13e30 J, IE 3.88e31 -> 4.04e31 J, total drift 0.053% of |E_tot|. Initial layered Earth: max T 6000 K and |P| 381 GPa at the centre; pre-impact (80 steps, t = 144 s) max T still ~5900 K (no runaway core heating) |
 | Determinism | Two identical 120-step runs agree to ~1e-6 |
 | Performance | ~12 ms/step regional 200k, ~130 ms/step global 200k (Balanced gravity), init ~0.2 s |
 | Headless stability | All 4 presets run; no NaN/Inf; max T ~ 100k-340k K, max P ~ 0.1-1 TPa in strong shocks |
@@ -142,11 +149,12 @@ Example: `--headless 0 300 200000 report.txt` reproduces the Chicxulub numbers a
 
 - SPH resolution is coarse (h ~ 1.8 km for 200k particles in the Chicxulub block), so a 5 km-radius impactor
   has fewer than 500 particles; crater morphology and ejecta mass are only approximate.
-- Temperature shown is a shock-heating estimate `T = 300 K + max(0, u - u0)/cv`, not a real thermodynamic
-  temperature (no ionization, no phase-change latent heat). It can exceed 100,000 K at shock fronts.
+- Temperature shown is an estimate `T = 300 K + max(0, u - u0)/cv`: it starts at the initial profile
+  temperature (300 K surface, up to 6000 K in the Earth core) and grows with shock heating, not a real
+  thermodynamic temperature (no ionization, no phase-change latent heat). It can exceed 100,000 K at shock fronts.
 - Tillotson EOS is used with single-material parameters; no strength degradation from melting is modeled
   explicitly beyond the thermal softening factor.
-- Global mode: only mean-density layers, coarse resolution (h ~ 185 km), no rotation, no tides, monopole
+- Global mode: Earth has a 2-layer iron-core / silicate-mantle profile and the Moon is uniform; resolution is coarse (h ~ 185 km), no rotation, no tides, monopole
   Barnes-Hut gravity breaks momentum conservation slightly and slowly heats the system; expect a few
   percent drift in total energy over ~1000 s. Use "Accurate" gravity to reduce the force error at ~2x cost.
 - Regional fixed base absorbs z-momentum; the block is not a real planet cross-section (no spherical geometry),

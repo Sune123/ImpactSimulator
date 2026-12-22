@@ -41,6 +41,7 @@ struct SimInitData {
     std::vector<float> px, py, pz;
     std::vector<float> vx, vy, vz;
     std::vector<float> mass, h, visR, u0;
+    std::vector<float> temp0; // initial temperature [K] used for display; empty or missing = 300 K
     std::vector<int> mat;
     std::vector<unsigned char> fixed; // rigid boundary particles (regional basement)
 

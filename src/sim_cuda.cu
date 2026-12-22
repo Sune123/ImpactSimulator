@@ -875,8 +875,13 @@ bool Sim::init(const SimInitData& init, int gravityAccuracy, std::string& err) {
         q.mass = init.mass[i];
         q.h = init.h[i];
         q.visR = init.visR[i];
-        q.u = init.u0[i]; q.u0 = init.u0[i];
-        q.rho = getMaterials()[init.mat[i]].rho0;
+        const MatParams& im = getMaterials()[init.mat[i]];
+        q.u = init.u0[i];
+        // u0 is the temperature reference: T = 300 + (u - u0)/cv. Offset it if an
+        // initial temperature profile is given (hot Earth core), else T starts at 300 K.
+        float T0 = (i < (int)init.temp0.size()) ? init.temp0[i] : 300.0f;
+        q.u0 = q.u - im.cv * (T0 - 300.0f);
+        q.rho = im.rho0;
         q.mat = init.mat[i];
         q.fixed = init.fixed[i] ? 1 : 0;
     }

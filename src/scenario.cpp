@@ -19,9 +19,7 @@ const MatParams* getMaterials() {
     static bool init = false;
     if (!init) {
         init = true;
-        const double vE = 4.0 / 3.0 * PI_D * R_EARTH * R_EARTH * R_EARTH;
         const double vM = 4.0 / 3.0 * PI_D * R_MOON * R_MOON * R_MOON;
-        const float rhoE = (float)(M_EARTH / vE);
         const float rhoM = (float)(M_MOON / vM);
         // Tillotson parameters: granite, iron, basalt, ice (after Benz & Asphaug / Melosh)
         MatParams granite = {2680.0f, 1.8e10f, 1.8e10f, 1.6e7f, 0.5f, 1.3f, 5.0f, 5.0f, 3.5e6f, 1.8e7f,
@@ -32,8 +30,10 @@ const MatParams* getMaterials() {
                             1000.0f, 5.0e7f, 0.8f, 2.5e9f, 2.5e10f, 0.5f, 0.38f, 0.36f, 0.35f};
         MatParams ice = {917.0f, 9.47e9f, 9.47e9f, 1.0e7f, 0.3f, 0.1f, 10.0f, 5.0f, 7.73e5f, 3.04e6f,
                          2000.0f, 1.0e6f, 0.5f, 1.0e8f, 3.5e9f, 0.5f, 0.72f, 0.86f, 0.95f};
+        // Earth mantle: granite EOS with upper-mantle reference density (3300 kg/m^3).
+        // Deep mantle particles are compressed to 4400-5500 kg/m^3 by their initial u.
         MatParams earth = granite;
-        earth.rho0 = rhoE;
+        earth.rho0 = 3300.0f;
         earth.cr = 0.56f; earth.cg = 0.50f; earth.cb = 0.45f;
         MatParams moon = granite;
         moon.rho0 = rhoM;
@@ -56,7 +56,7 @@ const PresetDef* getPresets() {
         {"Chicxulub (10 km stony)", "10 km diameter stony asteroid at 20 km/s, 45 degrees, into granite. Regional model: 140 km wide, 50 km deep block of Earth's surface under Earth gravity.", SCEN_CHICXULUB, 5000.0f, MAT_GRANITE, MAT_GRANITE, 20000.0f, 45.0f, 200000},
         {"Stony asteroid (1 km)", "1 km diameter stony asteroid at 20 km/s, 45 degrees into granite. Regional model: 14 km wide, 5 km deep block of Earth's surface.", SCEN_ASTEROID_1KM, 500.0f, MAT_GRANITE, MAT_GRANITE, 20000.0f, 45.0f, 200000},
         {"Iron asteroid (100 m)", "100 m diameter iron asteroid at 20 km/s, 45 degrees into granite. Regional model: 1.4 km wide, 0.5 km deep block. (Real objects of this size break up in the atmosphere; this simulates a ground impact.)", SCEN_IRON_100M, 50.0f, MAT_IRON, MAT_GRANITE, 20000.0f, 45.0f, 200000},
-        {"Moon into Earth", "The Moon (1737 km radius) hits Earth (6371 km radius) at 11 km/s, 45 degrees. Global self-gravitating model with 2 layers. Coarse but physically complete.", SCEN_MOON_EARTH, (float)R_MOON, MAT_MOON, MAT_GRANITE, 11000.0f, 45.0f, 200000},
+        {"Moon into Earth", "The Moon (1737 km radius) hits Earth (6371 km radius) at 11 km/s, 45 degrees. Earth has an iron core (0.546 R) and a silicate mantle, with a hydrostatic density, pressure and temperature profile (hot, high-pressure core). Global self-gravitating model. Coarse but physically complete.", SCEN_MOON_EARTH, (float)R_MOON, MAT_MOON, MAT_GRANITE, 11000.0f, 45.0f, 200000},
     };
     return presets;
 }
@@ -261,6 +261,190 @@ static int addSphere(const SphereSpec& s, SimInitData& out) {
     return cnt;
 }
 
+// ---------------------------------------------------------------------------
+// Layered Earth (iron core + silicate mantle) for the global Moon-Earth preset.
+// Radial profiles: density (kg/m^3), temperature (K), hydrostatic pressure (Pa).
+// Core: r < 0.546 R, density 12800 -> 11000, T 6000 -> 4200 K (iron EOS).
+// Mantle: density 5500 -> 3300, T 4200 -> 300 K (silicate EOS).
+// ---------------------------------------------------------------------------
+struct EarthProfile {
+    static const int NR = 2048;
+    double Re = 0.0, Rc = 0.0, dr = 0.0, mass = 0.0;
+    double rho[NR + 1], P[NR + 1], T[NR + 1];
+
+    void build(double Re_, double targetMass) {
+        Re = Re_;
+        Rc = 0.546 * Re;
+        dr = Re / (double)NR;
+        double M[NR + 1];
+        M[0] = 0.0;
+        for (int i = 0; i <= NR; ++i) {
+            double r = dr * (double)i;
+            if (r <= Rc) {
+                double f = r / Rc;
+                rho[i] = 12800.0 - (12800.0 - 11000.0) * f;
+                T[i] = 6000.0 - (6000.0 - 4200.0) * f;
+            } else {
+                double f = (r - Rc) / (Re - Rc);
+                if (f > 1.0) f = 1.0;
+                rho[i] = 5500.0 - (5500.0 - 3300.0) * f;
+                T[i] = 4200.0 - (4200.0 - 300.0) * f;
+            }
+            P[i] = 0.0;
+            if (i > 0) {
+                double r0 = dr * (double)(i - 1);
+                double dV = (4.0 * PI_D / 3.0) * (r * r * r - r0 * r0 * r0);
+                M[i] = M[i - 1] + dV * 0.5 * (rho[i - 1] + rho[i]);
+            }
+        }
+        double g[NR + 1];
+        g[0] = 0.0;
+        for (int i = 1; i <= NR; ++i) {
+            double r = dr * (double)i;
+            g[i] = G_CONST * M[i] / (r * r);
+        }
+        for (int i = NR - 1; i >= 0; --i) {
+            P[i] = P[i + 1] + dr * 0.5 * (rho[i] * g[i] + rho[i + 1] * g[i + 1]);
+        }
+        // Scale density so the total mass equals targetMass (pressure scales as k^2).
+        double k = (M[NR] > 0.0) ? targetMass / M[NR] : 1.0;
+        for (int i = 0; i <= NR; ++i) {
+            rho[i] *= k;
+            P[i] *= k * k;
+        }
+        mass = M[NR] * k;
+    }
+
+    void sample(double r, double& rhoOut, double& POut, double& TOut) const {
+        if (r < 0.0) r = 0.0;
+        if (r > Re) r = Re;
+        double f = r / dr;
+        int i = (int)f;
+        if (i >= NR) { rhoOut = rho[NR]; POut = P[NR]; TOut = T[NR]; return; }
+        double w = f - (double)i;
+        rhoOut = rho[i] + (rho[i + 1] - rho[i]) * w;
+        POut = P[i] + (P[i + 1] - P[i]) * w;
+        TOut = T[i] + (T[i + 1] - T[i]) * w;
+    }
+};
+
+static int addLayeredEarth(const EarthProfile& prof, int Nreq, SimInitData& out) {
+    const MatParams* mats = getMaterials();
+    double V = 4.0 / 3.0 * PI_D * prof.Re * prof.Re * prof.Re;
+    float spacing = (float)cbrt(V / (double)Nreq);
+    int n = (int)ceil(prof.Re / spacing) + 1;
+    float R = (float)prof.Re;
+    std::vector<float> lx, ly, lz;
+    size_t est = (size_t)((double)Nreq * 1.3) + 64;
+    lx.reserve(est); ly.reserve(est); lz.reserve(est);
+    for (int i = -n; i <= n; ++i) {
+        for (int j = -n; j <= n; ++j) {
+            for (int k = -n; k <= n; ++k) {
+                float x = (float)i * spacing, y = (float)j * spacing, z = (float)k * spacing;
+                if (x * x + y * y + z * z > R * R) continue;
+                lx.push_back(x); ly.push_back(y); lz.push_back(z);
+            }
+        }
+    }
+    int cnt = (int)lx.size();
+    if (cnt <= 0) return 0;
+    float h = (float)cbrt(V / (double)cnt);
+    float visR = 0.62f * h;
+    // Masses from the radial density profile, renormalised so the sum is exact.
+    std::vector<float> mass(cnt, 0.0f);
+    double cellVol = V / (double)cnt;
+    double sumM = 0.0;
+    for (int q = 0; q < cnt; ++q) {
+        double r = sqrt((double)lx[q] * lx[q] + (double)ly[q] * ly[q] + (double)lz[q] * lz[q]);
+        double rho = 0.0, P = 0.0, T = 0.0;
+        prof.sample(r, rho, P, T);
+        mass[q] = (float)(rho * cellVol);
+        sumM += mass[q];
+    }
+    float mScale = (float)(prof.mass / (sumM > 0.0 ? sumM : 1.0));
+    for (int q = 0; q < cnt; ++q) mass[q] *= mScale;
+
+    // SPH density each particle sees (same cubic-spline sum with uniform h as the device kernel).
+    std::vector<float> rhoSph(cnt, 0.0f);
+    {
+        float minx = 1e30f, miny = 1e30f, minz = 1e30f, maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
+        for (int q = 0; q < cnt; ++q) {
+            minx = std::min(minx, lx[q]); maxx = std::max(maxx, lx[q]);
+            miny = std::min(miny, ly[q]); maxy = std::max(maxy, ly[q]);
+            minz = std::min(minz, lz[q]); maxz = std::max(maxz, lz[q]);
+        }
+        float cell = 2.0f * h;
+        float x0 = minx - cell, y0 = miny - cell, z0 = minz - cell;
+        int gx = (int)((maxx - minx) / cell) + 3;
+        int gy = (int)((maxy - miny) / cell) + 3;
+        int gz = (int)((maxz - minz) / cell) + 3;
+        std::vector<int> head((size_t)gx * gy * gz, -1);
+        std::vector<int> next(cnt, -1);
+        std::vector<int> cidx(cnt, 0);
+        for (int q = 0; q < cnt; ++q) {
+            int ix = std::min(gx - 1, std::max(0, (int)((lx[q] - x0) / cell)));
+            int iy = std::min(gy - 1, std::max(0, (int)((ly[q] - y0) / cell)));
+            int iz = std::min(gz - 1, std::max(0, (int)((lz[q] - z0) / cell)));
+            int c = ix + gx * (iy + gy * iz);
+            cidx[q] = c;
+            next[q] = head[c];
+            head[c] = q;
+        }
+        const float invPiH3 = 1.0f / (3.14159265358979f * h * h * h);
+        for (int q = 0; q < cnt; ++q) {
+            int ix = cidx[q] % gx;
+            int iy = (cidx[q] / gx) % gy;
+            int iz = cidx[q] / (gx * gy);
+            float rho = 0.0f;
+            for (int dz = -1; dz <= 1; ++dz) {
+                int zz = iz + dz; if (zz < 0 || zz >= gz) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int yy = iy + dy; if (yy < 0 || yy >= gy) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int xx = ix + dx; if (xx < 0 || xx >= gx) continue;
+                        for (int j = head[xx + gx * (yy + gy * zz)]; j >= 0; j = next[j]) {
+                            float rx = lx[q] - lx[j], ry = ly[q] - ly[j], rz = lz[q] - lz[j];
+                            float r = sqrtf(rx * rx + ry * ry + rz * rz);
+                            float qq = r / h;
+                            if (qq >= 2.0f) continue;
+                            rho += mass[j] * hostKernelW(qq) * invPiH3;
+                        }
+                    }
+                }
+            }
+            rhoSph[q] = std::max(rho, 1.0f);
+        }
+    }
+
+    // Material: iron core below Rc, silicate mantle above.
+    // Internal energy u gives the target hydrostatic pressure; u0 is offset so that
+    // the displayed temperature T = 300 + (u - u0)/cv equals the profile temperature.
+    out.px.reserve(out.px.size() + cnt); out.py.reserve(out.py.size() + cnt); out.pz.reserve(out.pz.size() + cnt);
+    out.vx.reserve(out.vx.size() + cnt); out.vy.reserve(out.vy.size() + cnt); out.vz.reserve(out.vz.size() + cnt);
+    out.mass.reserve(out.mass.size() + cnt); out.h.reserve(out.h.size() + cnt); out.visR.reserve(out.visR.size() + cnt);
+    out.u0.reserve(out.u0.size() + cnt); out.temp0.reserve(out.temp0.size() + cnt);
+    out.mat.reserve(out.mat.size() + cnt); out.fixed.reserve(out.fixed.size() + cnt);
+    for (int q = 0; q < cnt; ++q) {
+        float x = lx[q], y = ly[q], z = lz[q];
+        double r = sqrt((double)x * x + (double)y * y + (double)z * z);
+        double rho = 0.0, P = 0.0, T = 0.0;
+        prof.sample(r, rho, P, T);
+        int mat = (r <= prof.Rc) ? MAT_IRON : MAT_EARTH;
+        const MatParams& mp = mats[mat];
+        float u = solveU(rhoSph[q], P, mp);
+        out.px.push_back(x); out.py.push_back(y); out.pz.push_back(z);
+        out.vx.push_back(0.0f); out.vy.push_back(0.0f); out.vz.push_back(0.0f);
+        out.mass.push_back(mass[q]);
+        out.h.push_back(h);
+        out.visR.push_back(visR);
+        out.u0.push_back(u);
+        out.temp0.push_back((float)T);
+        out.mat.push_back(mat);
+        out.fixed.push_back(0);
+    }
+    return cnt;
+}
+
 static bool buildRegional(const SimParams& p, SimInitData& out, char* err, int errLen) {
     const MatParams* mats = getMaterials();
     const PresetDef* presets = getPresets();
@@ -311,7 +495,7 @@ static bool buildRegional(const SimParams& p, SimInitData& out, char* err, int e
 
     out.px.clear(); out.py.clear(); out.pz.clear();
     out.vx.clear(); out.vy.clear(); out.vz.clear();
-    out.mass.clear(); out.h.clear(); out.visR.clear(); out.u0.clear();
+    out.mass.clear(); out.h.clear(); out.visR.clear(); out.u0.clear(); out.temp0.clear();
     out.mat.clear(); out.fixed.clear();
     size_t total = (size_t)Nt + (size_t)NiReq + 100000;
     out.px.reserve(total); out.py.reserve(total); out.pz.reserve(total);
@@ -406,7 +590,7 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
     if (!(Re >= 4.0e6 && Re <= 1.0e7)) Re = R_EARTH;
     double Rm = p.impactorRadius;
     if (!(Rm >= 5.0e5 && Rm <= 3.5e6)) Rm = R_MOON;
-    double massE = (double)mats[MAT_EARTH].rho0 * 4.0 / 3.0 * PI_D * Re * Re * Re;
+    double massE = M_EARTH * (Re / R_EARTH) * (Re / R_EARTH) * (Re / R_EARTH);
     double massM = (double)mats[MAT_MOON].rho0 * 4.0 / 3.0 * PI_D * Rm * Rm * Rm;
     int NEreq = (int)(0.82f * N);
     int NMreq = N - NEreq;
@@ -414,23 +598,16 @@ static bool buildGlobalMoonEarth(const SimParams& p, SimInitData& out, char* err
 
     out.px.clear(); out.py.clear(); out.pz.clear();
     out.vx.clear(); out.vy.clear(); out.vz.clear();
-    out.mass.clear(); out.h.clear(); out.visR.clear(); out.u0.clear();
+    out.mass.clear(); out.h.clear(); out.visR.clear(); out.u0.clear(); out.temp0.clear();
     out.mat.clear(); out.fixed.clear();
 
     double theta = (double)p.impactAngleDeg * PI_D / 180.0;
     if (theta > 1.40) theta = 1.40;
 
-    // Earth
-    SphereSpec e;
-    e.cx = 0; e.cy = 0; e.cz = 0; e.vx = 0; e.vy = 0; e.vz = 0;
-    e.R = (float)Re;
-    e.rho0 = mats[MAT_EARTH].rho0;
-    e.mat = MAT_EARTH;
-    e.Nreq = NEreq;
-    e.hydrostatic = true;
-    e.centralMass = M_EARTH;
-    e.mp = &mats[MAT_EARTH];
-    int NE = addSphere(e, out);
+    // Earth: layered iron core + silicate mantle, hydrostatic pressure and hot interior.
+    EarthProfile ep;
+    ep.build(Re, massE);
+    int NE = addLayeredEarth(ep, NEreq, out);
 
     // Moon: position so the impact angle at contact equals theta
     double L = Re + Rm + 0.8 * Rm;

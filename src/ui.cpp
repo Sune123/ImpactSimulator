@@ -128,7 +128,7 @@ void drawUI(App& app) {
         int tgtMat = app.params.targetMat;
         if (ImGui::Combo("Target material", &tgtMat, MAT_NAMES, 4)) app.params.targetMat = tgtMat;
     } else {
-        ImGui::TextWrapped("Earth: mean density silicate (5514 kg/m^3). Moon: mean density silicate (3344 kg/m^3). Both use the granite Tillotson EOS. The bodies are built close to hydrostatic equilibrium.");
+                    ImGui::TextWrapped("Earth: iron core (0.546 R, density 11000-12800 kg/m^3, about 4200-6000 K) and silicate mantle (3300-5500 kg/m^3), with a hydrostatic pressure profile (about 360 GPa at the centre). Moon: uniform density silicate (3344 kg/m^3). Both bodies are built close to hydrostatic equilibrium.");
     }
 
     // ---------------- Model ----------------
