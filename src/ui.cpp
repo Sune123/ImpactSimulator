@@ -163,7 +163,7 @@ void drawUI(App& app) {
         // "###movieRec" keeps the ImGui ID stable even when the label text changes every frame.
         if (wasRec) {
             int frames = appMovieFrames(app);
-            snprintf(recLabel, sizeof(recLabel), "Stop recording (%d frames, %.1f s)###movieRec", frames, frames / 30.0);
+            snprintf(recLabel, sizeof(recLabel), "Stop recording (%d frames, %.1f s)###movieRec", frames, frames * (double)app.movieEveryN / 30.0);
         } else if (finishing) {
             snprintf(recLabel, sizeof(recLabel), "Finishing movie ...###movieRec");
         } else {
@@ -178,7 +178,11 @@ void drawUI(App& app) {
         if (finishing) ImGui::EndDisabled();
         if (wasRec) ImGui::PopStyleColor();
         // Never show the tooltip while recording: it would float over the captured screen image.
-        if (!app.movieRec && ImGui::IsItemHovered()) ImGui::SetTooltip("Record the window exactly as you see it at 30 fps, including your camera angle, zoom, cut plane and the panel.\nWrites movies\\impact_<date>_<time>_full.mp4 (window size) and a small _small.mp4 (640 px wide, about 9 MB per minute) next to the exe.\nPress Stop recording to finish and save the files.");
+        if (!app.movieRec && ImGui::IsItemHovered()) ImGui::SetTooltip("Record the window exactly as you see it, including your camera angle, zoom, cut plane and the panel.\nWrites movies\\impact_<date>_<time>_full.mp4 (window size) and a small _small.mp4 (640 px wide, about 9 MB per minute) next to the exe.\nPress Stop recording to finish and save the files.");
+        ImGui::BeginDisabled(wasRec || finishing);
+        ImGui::SliderInt("Every Nth", &app.movieEveryN, 1, 30, "1 of %d");
+        ImGui::EndDisabled();
+        if (!app.movieRec && ImGui::IsItemHovered()) ImGui::SetTooltip("Write only 1 of every N captured frames. The movie frame rate becomes 30/N fps, so the movie length stays the same.\nHigher N = lighter recording and smaller file. 1 = full 30 fps.");
     }
 
     // ---------------- Camera ----------------

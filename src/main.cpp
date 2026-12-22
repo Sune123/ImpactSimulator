@@ -45,11 +45,13 @@ static bool g_shotMode = false;
 struct MoviePipe {
     HANDLE hStdin = nullptr;
     HANDLE hProc = nullptr;
-    bool open(const std::string& ffmpegPath, const std::string& outPath, int w, int h, int fps, bool compact, int kbps) {
+    bool open(const std::string& ffmpegPath, const std::string& outPath, int w, int h, int fps, bool compact, int kbps, int fpsDen = 1) {
         char sizeOpt[64];
         snprintf(sizeOpt, sizeof(sizeOpt), "%dx%d", w, h);
+        std::string rate = std::to_string(fps);
+        if (fpsDen > 1) rate += "/" + std::to_string(fpsDen);
         std::string cmd = "\"" + ffmpegPath + "\" -hide_banner -loglevel error -nostdin -f rawvideo -pix_fmt rgb24 -s " + sizeOpt +
-                          " -r " + std::to_string(fps) + " -i pipe:0 -an -c:v libx264 ";
+                          " -r " + rate + " -i pipe:0 -an -c:v libx264 ";
         if (compact) {
             char b[160];
             snprintf(b, sizeof(b), "-preset slow -b:v %dk -maxrate %dk -bufsize %dk ", kbps, kbps, kbps * 2);
@@ -619,7 +621,9 @@ struct GuiMovie {
     std::vector<unsigned char> fullBuf, smallBuf, capBuf;
     int fullW = 0, fullH = 0, smallW = 0, smallH = 0;
     int frames = 0;
-    int fps = 30;
+    int fps = 30;      // capture tick rate
+    int everyN = 1;    // write only every Nth tick; movie fps = fps / everyN
+    int tick = 0;
     int kbps = 1200;
     bool pipeOk = true;
     bool stopping = false;
@@ -715,8 +719,9 @@ bool appMovieStart(App& app) {
     m->smallH = std::max(2, sh & ~1);
     m->fullBuf.resize((size_t)m->fullW * (size_t)m->fullH * 3);
     m->smallBuf.resize((size_t)m->smallW * (size_t)m->smallH * 3);
-    if (!m->fullPipe.open(ffmpeg, m->prefix + "_full.mp4", m->fullW, m->fullH, m->fps, false, 0) ||
-        !m->smallPipe.open(ffmpeg, m->prefix + "_small.mp4", m->smallW, m->smallH, m->fps, true, m->kbps)) {
+    m->everyN = std::max(1, std::min(app.movieEveryN, 30));
+    if (!m->fullPipe.open(ffmpeg, m->prefix + "_full.mp4", m->fullW, m->fullH, m->fps, false, 0, m->everyN) ||
+        !m->smallPipe.open(ffmpeg, m->prefix + "_small.mp4", m->smallW, m->smallH, m->fps, true, m->kbps, m->everyN)) {
         m->fullPipe.close();
         m->smallPipe.close();
         delete m;
@@ -726,7 +731,10 @@ bool appMovieStart(App& app) {
     appUpdateRenderSettings(app);
     app.movieData = m;
     app.movieRec = true;
-    appSetStatus(app, false, "Recording %d fps: %s\\%s_full.mp4 ...", m->fps, dir.c_str(), name);
+    if (m->everyN > 1)
+        appSetStatus(app, false, "Recording 1 of every %d frames (%.2f fps): %s\\%s_full.mp4 ...", m->everyN, (double)m->fps / m->everyN, dir.c_str(), name);
+    else
+        appSetStatus(app, false, "Recording %d fps: %s\\%s_full.mp4 ...", m->fps, dir.c_str(), name);
     return true;
 }
 
@@ -747,12 +755,15 @@ void appMovieCapture(App& app) {
     double step = 1.0 / (double)m->fps;
     if (m->lastCapture < 0.0) {
         m->lastCapture = now;
+        m->tick = 0;
         guiMovieWrite(*m, app);
+        ++m->tick;
     } else {
         int guard = 0;
         while (now - m->lastCapture >= step && guard < 2) {
             m->lastCapture += step;
-            guiMovieWrite(*m, app);
+            if (m->tick % m->everyN == 0) guiMovieWrite(*m, app);
+            ++m->tick;
             ++guard;
         }
         if (now - m->lastCapture > 0.5) m->lastCapture = now;
@@ -773,7 +784,7 @@ void appMovieStop(App& app) {
     m->stopping = true;
     m->fullPipe.closeStdin();
     m->smallPipe.closeStdin();
-    appSetStatus(app, false, "Finishing movie (%d frames, %.1f s) ...", m->frames, (double)m->frames / (double)m->fps);
+    appSetStatus(app, false, "Finishing movie (%d frames, %.1f s) ...", m->frames, (double)m->frames * (double)m->everyN / (double)m->fps);
 }
 
 // Called every frame while a stopped movie is being finalized. Returns true while still busy.
@@ -787,17 +798,21 @@ bool appMoviePollFinish(App& app) {
     int smallCode = m->smallPipe.lastExit;
     std::string fullPath = m->prefix + "_full.mp4";
     std::string smallPath = m->prefix + "_small.mp4";
-    double duration = (double)m->frames / (double)m->fps;
+    double outFps = (double)m->fps / (double)m->everyN;
+    char everyTxt[64];
+    if (m->everyN > 1) snprintf(everyTxt, sizeof(everyTxt), "1 of every %d frames", m->everyN);
+    else strcpy(everyTxt, "every frame");
+    double duration = (double)m->frames / outFps;
     double fullMB = fileSizeOf(fullPath) / 1048576.0;
     double smallMB = fileSizeOf(smallPath) / 1048576.0;
     char report[768];
     snprintf(report, sizeof(report),
              "movie prefix: %s\r\n"
-             "source: GUI recording (window as rendered)\r\n"
-             "scenario=%d particles=%d frames=%d fps=%d duration=%.2f s\r\n"
+             "source: GUI recording (window as rendered), %s\r\n"
+             "scenario=%d particles=%d frames=%d fps=%.2f duration=%.2f s\r\n"
              "full : %s  %dx%d  %.2f MB  ffmpeg exit %d\r\n"
              "small: %s  %dx%d  target bitrate %d kbps  %.2f MB  ffmpeg exit %d\r\n",
-             m->prefix.c_str(), app.params.scenario, app.st.count, m->frames, m->fps, duration,
+             m->prefix.c_str(), everyTxt, app.params.scenario, app.st.count, m->frames, outFps, duration,
              fullPath.c_str(), m->fullW, m->fullH, fullMB, fullCode,
              smallPath.c_str(), m->smallW, m->smallH, m->kbps, smallMB, smallCode);
     std::string reportPath = m->prefix + "_movie.txt";

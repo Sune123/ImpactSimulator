@@ -192,13 +192,16 @@ Optional `[cutYaw] [cutTilt] [cutOffsetKm]` set the cut plane when `viewMode = 1
 ### Record from the app
 
 The Playback section has a **Record movie** button. While it runs, the app records the window exactly as
-rendered at 30 fps in real time: your camera angle, zoom, cut plane, color mode and the UI panel. Press
+rendered in real time: your camera angle, zoom, cut plane, color mode and the UI panel. Press
 **Stop recording** to finish; encoding continues in the background and the status line shows the saved
-files. Output goes to `movies\` next to the exe (`build\movies\` in the source tree):
+files. The **Save every Nth frame** slider (1-30, locked while recording) writes only 1 of every N captured
+frames and sets the movie frame rate to 30/N fps, so the movie length stays the same but recording is lighter
+and the file is smaller (N = 2 gives 15 fps, N = 3 gives 10 fps, N = 5 gives 6 fps). Output goes to `movies\`
+next to the exe (`build\movies\` in the source tree):
 
 - `<timestamp>_full.mp4` - the window size at the moment recording starts, quality CRF 18.
 - `<timestamp>_small.mp4` - 640 px wide (same aspect ratio), about 1200 kbps (about 9 MB per minute, for mailing).
-- `<timestamp>_movie.txt` - frame count, duration and file sizes.
+- `<timestamp>_movie.txt` - frame count, frame rate, saved-every-N value, duration and file sizes.
 
 The `--movie` command line mode is separate: it renders an offscreen 1920x1080 view without the panel, one
 frame per simulation step.

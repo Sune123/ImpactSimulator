@@ -13,6 +13,7 @@ struct App {
     bool playing = false;
     bool movieRec = false;   // GUI movie recording active
     void* movieData = nullptr;
+    int movieEveryN = 1;     // record only every Nth captured frame (movie fps = 30 / N)
     int stepsPerFrame = 1;
     int presetIndex = 0;
     int colorMode = 0;
